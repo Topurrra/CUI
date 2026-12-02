@@ -91,6 +91,7 @@ set(CUI_CORE_SOURCES
     src/cui_instrument.c
     src/cui_canvas.c
     src/cui_tour.c
+    src/cui_drag.c
     src/cui_photo.c
     src/cui_creative.c
     src/cui_files.c
