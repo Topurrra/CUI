@@ -914,3 +914,19 @@ Press a row and drag: it lifts with a shadow and follows the pointer while the o
 `cui_reorder_end` returns true on the frame a drop changes the order. `order` is your array of `count` item indices and must outlive the frame, which is why it is `static` above. The library only moves the numbers in it: your items stay where they are, and you read them through `order[i]`. `cui_reorder_item` takes the display position, not the item index. Rows are told apart by their item index, so each index must appear once. One list handles up to 256 rows.
 
 Keyboard: none yet. Rows are dragged with the pointer; buttons inside rows keep their own keys.
+
+### Dragging and resizing your own blocks (`cui_drag.h`, opt in)
+
+For blocks the reorderable list does not fit (a flowing page of widgets that also change width), include `<cui/cui_drag.h>`. Nothing in CUI calls it; it keeps no state but the one `cui_drag` you hold per surface.
+
+```c
+static cui_drag drag;                                   /* zero at start */
+cui_rect grip = cui_get_rect(ui, cui_make_id(ui, "grip-notes"));   /* last frame's layout */
+cui_drag_event e = cui_drag_area(ui, &drag, "grip-notes", grip, CUI_CURSOR_MOVE);
+if (e.phase == CUI_DRAG_MOVE) target = cui_drag_slot(rects, n, from, e.pos);          /* outline it */
+if (e.phase == CUI_DRAG_DROP) cui_drag_reorder(order, n, from, target);               /* commit */
+if (e.phase == CUI_DRAG_START) width0 = widget_width;
+if (e.phase == CUI_DRAG_MOVE) span = cui_drag_span_for(width0 + e.delta.x, 6, row_w, 24, 2, 6);   /* resize, snapped to columns */
+```
+
+A press that moves less than 4 points is a click and reports nothing. The phases are START, MOVE (each frame), DROP (the button is released) and CANCEL (Escape; the press is taken so nothing else acts on it). `delta` is the distance from the press. `cui_drag_slot` gives the block under the pointer, else the one with the nearest centre; `cui_drag_span_width` and `cui_drag_span_for` convert between a span of equal columns and a width. The caller lays the blocks out and paints any outline or ghost; the home page of JN's browser does this for its widgets.
