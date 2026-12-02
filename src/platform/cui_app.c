@@ -492,6 +492,11 @@ bool cui_app_frame_poll(cui_app *app) {
     return true;
 }
 
+void cui_app_present(cui_app *app) {
+    app = cui__app_or_current(app);
+    if (app) cui__app_finish(app);
+}
+
 /* When the app's next timer is due, in plat_now time, or < 0. Wake ups the frame asked for count from the end
  * of the frame; one asked for between frames (cui_request_wakeup) from when it is first seen here. The time stays
  * put while the loop wakes for other windows, as the frame's own wait would have kept it. */

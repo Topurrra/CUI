@@ -52,6 +52,9 @@ static cui_app *make(const char *title, bool software) {
     return cui_app_create(&d);
 }
 
+static int g_painted;
+static void count_paint(cui_ctx *ui, cui_rect r, void *user) { (void)ui; (void)r; (void)user; g_painted++; }
+
 static void draw(cui_app *a, const char *text) {
     cui_ctx *ui = cui_app_ui(a);
     cui_column(ui, .pad = 8) { cui_text(ui, text); }
@@ -179,6 +182,18 @@ int main(void) {
         CHECK(ok && x == 210 && y == 160);
 #endif
         cui_app_destroy(c);
+    }
+
+    /* cui_app_present: the frame is painted now (its canvas callback runs), not at the next wait */
+    {
+        g_painted = 0;
+        CHECK(cui_app_frame_poll(a));
+        cui_canvas(cui_app_ui(a), "pc", CUI_PX(20), CUI_PX(20), count_paint, NULL, 0);
+        CHECK(g_painted == 0);
+        cui_app_present(a);
+        CHECK(g_painted == 1);
+        cui_app_present(a);                 /* no frame open: nothing */
+        CHECK(g_painted == 1);
     }
 
     /* closing: poll returns false once, and the others go on */

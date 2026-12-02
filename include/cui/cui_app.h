@@ -203,6 +203,10 @@ CUI_API cui_ctx *cui_app_ui(cui_app *app);
 CUI_API bool cui_app_frame_poll(cui_app *app);
 CUI_API bool cui_app_pending(cui_app *app);
 CUI_API void cui_app_wait(cui_app *const *apps, int n);
+/* Finishes the frame begun by cui_app_frame_poll now: lays it out, paints it (canvas callbacks run here) and
+ * presents it, instead of at the next cui_app_wait or cui_app_frame_poll. For windows whose draw code shares
+ * state: each window's frame is painted before the next window's is built. Nothing when no frame is open. */
+CUI_API void cui_app_present(cui_app *app);
 /* Where the top-left corner of the window's content is now, in the desktop coordinates of
  * cui_window_placement, so cui_app_set_position(app, x, y) with what it reads leaves a normal
  * window where it is. A maximized window reports where its content is; a minimized one where
