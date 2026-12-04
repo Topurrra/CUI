@@ -9,6 +9,17 @@
 struct cui_app {
     cui_ctx *ui;
     cui_app_desc desc;
+    struct {
+        cui_window_backdrop initial;   /* requested at creation; the backend may choose an alpha-capable surface */
+        bool opt_in;                   /* created with the explicit backdrop API, even for NONE */
+        bool software_presenter;       /* the chosen native window presents software frames */
+        cui_window_backdrop active;
+        cui_window_backdrop pending;    /* NONE unless a backend deferred activation */
+        uint8_t opacity;                /* used only by TRANSLUCENT */
+        /* Optional: switch the native window and return the role actually applied (NONE on
+         * opaque fallback). The shared loop sets the clear alpha and schedules presentation. */
+        cui_window_backdrop (*apply)(cui_app *app, cui_window_backdrop role);
+    } backdrop;
     char title[256];
     cui_gl_renderer *gl;
     bool gl_starting;          /* OpenGL is being set up on another thread; software draws meanwhile */
@@ -31,6 +42,7 @@ struct cui_app {
     bool in_frame;
     bool presented_once;
     bool force_present;       /* software: the window needs the whole picture again (exposed, resized) */
+    bool discard_frame;       /* a native frame change invalidated this frame's viewport */
     double last_time;
     double last_present;
     double hz, hz_checked;     /* display refresh rate (60 when the backend cannot tell) and when it was asked */
@@ -42,6 +54,8 @@ struct cui_app {
     void *frame_user;
     bool in_live_resize;
     void *plat;                /* backend state */
+    bool title_bar;            /* the app draws the caption instead of the system */
+    bool (*set_custom_title_bar)(cui_app *app, bool custom);   /* optional window-thread frame change */
     char *clipboard;           /* last clipboard string handed to CUI */
     const char *screenshot_path;  /* CUI_SCREENSHOT: save a PNG and quit */
     int screenshot_frames;
@@ -110,9 +124,13 @@ void cui__plat_fullscreen_end_peek(cui_app *app);
 void cui__plat_fullscreen_sim_pointer(cui_app *app, bool on, int sx, int sy, int cx, int cy);
 
 /* Shared helpers for backends. */
+void cui__app_set_applied_backdrop(cui_app *app, cui_window_backdrop role);
 void cui__app_render(cui_app *app);                   /* end frame (if open), render, present */
 void cui__app_live_frame(cui_app *app);               /* run one frame from inside a resize loop */
 void cui__app_set_clipboard_cache(cui_app *app, const char *utf8);
+/* cui_platform_iface hooks of cui_title_bar, for backends that can drop the system's title bar */
+bool cui__app_window_frame(void *user, cui_window_frame *frame);
+void cui__app_window_button(void *user, cui_window_button button);
 
 void cui__plat_maximize(cui_app *app);
 void cui__plat_minimize(cui_app *app);

@@ -86,16 +86,49 @@ cui_set_platform(ui, &(cui_platform_iface){
     .get_clipboard = my_get_clipboard,           /* returns a string valid until the next call */
     .set_cursor = my_set_cursor,                 /* CUI_CURSOR_ARROW, HAND, TEXT, RESIZE_EW... */
     .set_text_input_rect = my_set_ime_rect,      /* where the IME candidate window should go */
+    .window_frame = my_window_frame,             /* optional: the window has no system title bar */
+    .window_button = my_window_button,           /* optional: minimize, maximize, restore, close */
 });
 ```
 
 CUI calls `set_text_input_rect` every frame a text field has focus, with the caret in window points (top-left origin, one line tall). Place the input method's composition and candidate windows there; the built-in Win32, Cocoa, X11 and SDL2 backends and the docs site do.
+
+A window without the system's title bar, whose content draws one with `cui_title_bar`, needs two more hooks. `window_frame` writes whether the window is maximized and whether it can be resized, and returns true while the system's title bar is gone; without the hook, or when it returns false, `cui_title_bar` is a bar without window buttons. `window_button` carries out a click on minimize, maximize, restore or close. To move the window, the platform asks `cui_title_bar_hit_test(ui, x, y)` with a point in window points, for example in `WM_NCHITTEST` on Windows: `CUI_TITLE_BAR_CAPTION` is the bar's empty space and its title, which move the window and maximize it on a double click, `CUI_TITLE_BAR_MAXIMIZE` is the maximize button, where Windows 11 opens its snap layouts, and `CUI_TITLE_BAR_NONE` is everything else, the controls in the bar, a popup over it, and any point while a control is being dragged. The built-in Win32 backend sets both hooks when the app asks for `cui_app_desc.custom_title_bar`.
 
 Useful queries for your app: `cui_wants_keyboard` (a text field has focus), `cui_wants_mouse` (the pointer is over the UI), `cui_get_cursor`.
 
 A custom component can request a cursor with `cui_set_cursor` during submission
 or painting. The platform receives the last cursor requested that frame.
 The next frame starts with the arrow cursor.
+
+## Touch input
+
+A touch platform can feed the raw multi-touch API beside or instead of the
+mouse. Fingers are numbered by slot (0 to `CUI_TOUCH_MAX - 1`); your platform
+backend picks the slot, keeps it for the life of the touch and reports moves
+and lifts through it:
+
+```c
+cui_input_touch(ui, finger, down, x, y);   /* a finger lands or lifts */
+cui_input_touch_move(ui, finger, x, y);    /* it slides */
+cui_input_touch_cancel(ui, finger);        /* a system gesture steals it */
+```
+
+In the frame loop, `cui_touch_down`, `cui_touch_pressed` and
+`cui_touch_released` report the state and the per-frame edge flags (the edges
+hold for one frame, like the mouse ones), and `cui_touch_pos` returns the
+position. A finger that lifted keeps its last position for the frame it
+lifts, so `cui_touch_released` with `cui_touch_pos` places a tap. Pass -1 as
+the finger to ask about the touch that landed first; on the frame the last
+finger lifts, -1 is that finger, and when no finger is down or lifted,
+`cui_touch_down(-1)` is false and `cui_touch_pos(-1)` is off screen (-1e6).
+`cui_touch_count` reports how many fingers are down. The
+optional input hook (`cui_set_input_hook`) also sees touches, as
+`CUI_INPUT_TOUCH` and `CUI_INPUT_TOUCH_MOVE` events with the `finger` field
+set. Touch does not drive the mouse: a component that only listens to the mouse
+ignores it, so a touch-first app either uses components with explicit touch
+support or maps the first finger to the mouse itself (the built-in Android and
+iOS backends do the latter).
 
 ## Using the built-in backends with your loop
 
@@ -352,8 +385,38 @@ strings keep the original iterator, rasterization and optical tracking. Shaped
 strings use the font's natural advances without optical tracking, which would
 otherwise pull cursive joins apart.
 
-Text fields keep their existing drawing, cursor and selection behavior unless the app
-calls `cui_input_use_bidi(ui, true)`: then a single-line field, or each line of a text area, with right-to-left
+A single-line text field (`cui_input`, `cui_search`, `cui_number`) edits right-to-left
+and mixed text by reading order. Its direction is the container's when that is
+right-to-left, otherwise the first strong letter of the text, and left to right when
+there is none, as in a browser's `<input dir=auto>`. Right-to-left text starts at the
+right edge: the first Persian letter typed into an empty field moves it there, and an
+empty field in a right-to-left container has its caret on the right.
+
+- Left and Right follow the reading order, not the screen: in a right-to-left field
+  Left moves forward and Right moves back. With a selection and no Shift they collapse
+  it to its start or end the same way. Home and End go to the start and end of the text.
+- The caret moves by character together with the marks and joiners after it (ZWNJ, ZWJ,
+  Arabic marks, Hebrew points, combining marks). Inside a lam-alef ligature it stops
+  between the lam and the alef. Where the text changes direction it sits at the edge of
+  the neighbour with the lower bidi level, as in a browser.
+- Delete removes the character with its marks and joiners. Backspace removes one code
+  point, as in a browser.
+- A direction mark (LRM, RLM) takes no room: the caret before and after it is at one
+  place, as in a browser. A zero-width space between a Latin and an Arabic letter still
+  differs: a browser puts the caret after it at the far edge of the Arabic letter.
+- A selection is drawn as one box for each run of the line, so a selection across a
+  change of direction can be two boxes. A click puts the caret at the nearest caret
+  position. Long text scrolls from the start edge of the line and keeps the caret inside.
+
+Not covered: `cui_textarea`, masked password fields, the code editor, word jumps by visual
+order (Ctrl and Cmd with the arrows keep the old word rule, in the reading direction),
+changes to the undo history, IME composition, screen readers and dragging selected text.
+Latin-only text, also in a right-to-left container, keeps its earlier drawing and stays
+at the left.
+
+**The other model, opt in: `cui_input_use_bidi`.** An app that calls
+`cui_input_use_bidi(ui, true)` gets this fork's earlier model instead of the one above, in single-line fields and in
+text areas (the reading-order model above then stays off): a single-line field, or each line of a text area, with right-to-left
 text draws it like a label (one left-to-right paragraph, shaped and ordered), and
 the caret, the selection and clicks follow the glyphs. A caret goes at the trailing
 edge of the character before it (the leading edge of the first character at offset
@@ -483,6 +546,16 @@ build/layout/draw-list frames after 30 warm-up frames, excluding rasterization.
 It also benchmarks two copies joined into one 156-word Persian paragraph.
 It fails if either Persian average exceeds 0.25 ms. This measures cached steady-state
 frames, not cold-frame latency. Add any fourth argument to `cui_rtl` for dark images.
+
+The shaping cache retains intrinsic widths by text, direction, font, size and tabular mode.
+Word measurements keep their previous shaped or unshaped path. Words that need
+shaping keep their owning paragraph's bidi context without a separate cache entry.
+Font loading, role changes and fallback changes invalidate
+these results along with shaped glyphs. Cold wrapping uses paragraph cluster
+advances to locate candidate breaks, then measures complete lines at the chosen
+break and the next word. It backs up or extends the break using exact shaping;
+the approximate advances are never returned as a line's width. Cache capacity,
+the public API and the shaping-OFF path are unchanged.
 
 The following fixture is rendered by `cui_rtl` with shaping OFF and ON:
 

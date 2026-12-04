@@ -270,7 +270,7 @@ cui__btn_colors cui__button_colors(cui_ctx *ui, cui_button_variant v, bool selec
         c.bg = d;
         c.bg_hover = cui_mix(d, CUI_C(ui, BACKGROUND), 0.12f);
         c.bg_press = cui_mix(d, CUI_C(ui, BACKGROUND), 0.05f);
-        c.fg = ui->mode == CUI_THEME_DARK ? cui__rgba(26, 10, 12, 255) : cui__rgba(255, 255, 255, 255);
+        c.fg = cui__on_danger(ui);
         break;
     }
     case CUI_BUTTON_OUTLINE:
@@ -1065,7 +1065,8 @@ void cui_metric_ex(cui_ctx *ui, const char *label, const char *value, const cui_
     ui->nodes[vr].flags |= CUI_NF_ROW_WRAP;   /* on a narrow card the change goes under the value instead of both being cut */
     ui->nodes[vr].w = CUI_FILL;
     cui__open(ui, vr);
-    int vt = cui__text_node(ui, value, -1, CUI_FONT_DISPLAY, cui__fs(ui, 28), CUI_C(ui, FOREGROUND), false);
+    cui_color vc = cui__color_set(o->color) ? cui_color_of(ui, o->color) : CUI_C(ui, FOREGROUND);
+    int vt = cui__text_node(ui, value, -1, CUI_FONT_DISPLAY, cui__fs(ui, 28), vc, false);
     ui->nodes[vt].line_height = 1.1f;
     ui->nodes[vt].flags |= CUI_NF_TABULAR;
     if (o->delta != 0 || o->delta_label) {
@@ -1421,6 +1422,24 @@ void cui_scroll_set(cui_ctx *ui, const char *scroll_id, float y, bool instant) {
 }
 
 void cui_scroll_set_bottom(cui_ctx *ui, const char *scroll_id, bool instant) { cui_scroll_set(ui, scroll_id, CUI_SCROLL_BOTTOM, instant); }
+
+/* Scrolls a scroll area the least that shows a row laid out last frame: not at all when
+ * it is wholly in view, else to its clipped edge; a row taller than the view gets its
+ * top at the top. The row is placed where it will be once the area reaches its target,
+ * so a reveal while the area is still moving does not overshoot. */
+void cui__scroll_reveal(cui_ctx *ui, cui_id scroll_id, cui_id row_id) {
+    if (!cui__has_prev_rect(ui, row_id) || !cui__has_prev_rect(ui, scroll_id)) return;
+    cui_rect r = cui__prev_rect(ui, row_id), c = cui__prev_rect(ui, scroll_id);
+    cui_scroll_state *ss = cui_state(ui, scroll_id, sizeof *ss);
+    float top = r.y - c.y + ss->laid_y - ss->ty;   /* below the top of the view, at the target */
+    if (top < 0 || r.h > c.h) ss->ty += top;
+    else if (top + r.h > c.h) ss->ty += top + r.h - c.h;
+    if (ss->ty < 0) ss->ty = 0;
+}
+
+void cui_scroll_reveal(cui_ctx *ui, const char *scroll_id, cui_id row) {
+    cui__scroll_reveal(ui, cui_make_id(ui, scroll_id), row);
+}
 
 /* ------------------------------------------------------------------------ */
 /* Split view                                                               */

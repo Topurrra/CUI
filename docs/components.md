@@ -216,6 +216,8 @@ You own the buffer; CUI never writes past `cap`. Returns flags: `CUI_CHANGED`, `
 
 Editing: click to place the caret, drag or Shift+arrows to select, double click selects a word, triple click selects everything. Ctrl (Option on macOS) with arrows or Backspace moves or deletes by word. Home/End, Ctrl+A, cut, copy, paste, undo and redo (Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y; Cmd on macOS). Esc clears the selection, then leaves the field. Full UTF-8.
 
+With `CUI_TEXT_SHAPING=ON`, a field holding right-to-left or mixed text (Persian, Arabic, Hebrew) edits it by reading order: the text starts at the right edge, Left and Right follow the reading direction, the caret steps over a letter with its marks and joiners, and a selection across a change of direction is drawn as one box per run. Masked passwords keep the plain path. See [Optional Arabic-script text shaping](integration.md#optional-arabic-script-text-shaping) for what is covered.
+
 ## Text area
 
 A multi-line text field that wraps and scrolls.
@@ -230,7 +232,7 @@ cui_textarea(ui, "body", body, sizeof body, .height = -1);   /* fill the availab
 
 Text wraps and scrolls with the wheel. When the text reaches the edge in the wheel's direction, the next wheel event can scroll the enclosing view. With mixed trackpad input, the text can scroll vertically while the enclosing view scrolls horizontally. Shift-wheel uses the enclosing scroll view. Up and Down move between visual lines. Enter inserts a newline and Ctrl+Enter submits.
 
-Returns the same flags as the text field: `CUI_CHANGED` on a frame the text changes, `CUI_SUBMITTED` when it is submitted, and `CUI_FOCUSED` and `CUI_BLURRED` on the frames it gains and loses the focus. `bio` is your buffer and the next argument its size in bytes, the terminating zero included. The library edits it in place, never writes past it, and drops what does not fit without cutting a UTF-8 character in half. Lines are separated by `\n`. `height` is in points and defaults to 96, and a negative value fills the height left in the container. It takes the options of the text field. For source code, use the code editor.
+Returns the same flags as the text field: `CUI_CHANGED` on a frame the text changes, `CUI_SUBMITTED` when it is submitted, and `CUI_FOCUSED` and `CUI_BLURRED` on the frames it gains and loses the focus. `bio` is your buffer and the next argument its size in bytes, the terminating zero included. The library edits it in place, never writes past it, and drops what does not fit without cutting a UTF-8 character in half. Lines are separated by `\n`. `height` is in points and defaults to 96, and a negative value fills the height left in the container. It takes the options of the text field. With `password` it shows a bullet for each character and keeps the newlines; lines then break after as many bullets as fit, so the layout does not show where words end. For source code, use the code editor.
 
 ## Select and combobox
 
@@ -517,6 +519,8 @@ Fuzzy search with ranking, grouped results, Up/Down to move, Enter to run, Esc t
 
 Returns the index of the chosen command in your array, on the frame it is chosen, and -1 otherwise. `palette` is your `bool`: the palette shows while it is true, and choosing a command, a click outside and the close key set it to false. Each `cui_command` is a title, an icon, a group and a shortcut, and any but the title may be `NULL`. Group headings show while the search is empty, one above each run of commands with the same group, so keep those commands next to each other in the array. The shortcut is only shown as a hint: binding it is `cui_shortcut` in your own code.
 
+`cui_command_palette_query(ui)` answers what is typed in the search field, or `""` while the palette is closed, so an app can offer a command made from the text, such as "Open https://..." for a pasted link. Read it before the palette call in the same id scope, where it is the text as of the last frame, and put that command first in the array: the list keeps array order among equal matches. The field holds 1023 bytes.
+
 ## Alert
 
 An inline message in a tone of information, success, warning or danger, which can be dismissed.
@@ -632,9 +636,10 @@ cui_card(ui, .gap = 12) { ... }
 if (cui_card(ui, .id = "project", .hoverable = true)) { ... }   /* lifts on hover, returns clicks */
 cui_metric(ui, "Weekly installs", "3,912", .delta = 8.1f, .spark = values, .spark_count = 7, .icon = CUI_ICON_DOWNLOAD);
 cui_metric(ui, "Median build", "3m 42s", .delta = -17.6f, .lower_is_better = true);   /* a fall, in green */
+cui_metric(ui, "Failing checks", "3", .color = failing ? CUI_COLOR_DANGER : CUI_COLOR_SUCCESS);
 ```
 
-The arrow follows the sign of `delta`; the color says whether that is good. Set `lower_is_better` for times, errors and costs.
+The arrow follows the sign of `delta`; the color says whether that is good. Set `lower_is_better` for times, errors and costs. `color` colors the value itself, for a number whose state matters more than its change, such as checks failing or work waiting; a theme color like `CUI_COLOR_DANGER` follows light and dark. The change keeps its own green or red.
 
 Cards rest on a hairline border with no shadow. Card options: `pad` (24), `pad_x`, `pad_y`, `gap`, `dir`, `align`, `width`, `height`, `min_width`, `max_width`, `wrap` (row cards), `hoverable`, `muted`, `selected`. `.width = CUI_FILL, .max_width = 520` fills a phone and stops at 520 on a wide window.
 
@@ -664,9 +669,9 @@ Rows and columns of your data, with sortable headers, selectable rows and any co
 
 ```c
 cui_table_column cols[] = {
-    { "Name", CUI_FILL, CUI_TEXT_LEFT, true },          /* title, width, align, sortable */
-    { "Status", CUI_PX(120), CUI_TEXT_LEFT, false },
-    { "Amount", CUI_PX(110), CUI_TEXT_RIGHT, true },
+    { "Name", CUI_FILL, CUI_TEXT_LEFT, true, false },     /* title, width, align, sortable, descending_first */
+    { "Status", CUI_PX(120), CUI_TEXT_LEFT, false, false },
+    { "Amount", CUI_PX(110), CUI_TEXT_RIGHT, true, true },  /* the largest first */
 };
 static cui_table_sort sort;
 cui_table(ui, "orders", cols, 3, .sort = &sort, .selectable = true, .height = CUI_PX(400)) {
@@ -682,7 +687,7 @@ cui_table(ui, "orders", cols, 3, .sort = &sort, .selectable = true, .height = CU
 }
 ```
 
-Cells hold any components. Clicking a sortable header updates `sort` (column and direction); you sort your data. With `height` the body scrolls under a fixed header. When the container is narrower than the fixed columns plus 96 points for each flexible one, the table scrolls sideways instead of squeezing cells. Options: `sort`, `height`, `striped`, `compact`, `selectable`.
+Cells hold any components. Clicking a sortable header updates `sort` (column and direction); you sort your data. A click on another column sorts by it low to high, or high to low for a column with `descending_first`, as counts, sizes and dates are read; a click on the sorted column reverses it. With `height` the body scrolls under a fixed header, and `cui_table_reveal_row(ui, i)` between the table's begin and end keeps row `i` (counted in `cui_table_row` calls, from 0) in view with the least movement, as [`cui_scroll_reveal`](layout.md#scrolling) does for a list: call it on the frame the selection changes. When the container is narrower than the fixed columns plus 96 points for each flexible one, the table scrolls sideways instead of squeezing cells. Options: `sort`, `height`, `striped`, `compact`, `selectable`.
 
 Keyboard: Tab reaches sortable headers and selectable rows, with a ring on the focused item. Enter or Space sorts by the focused header. For arrow keys through rows use the [data grid](components-more.md#data-grid-and-filter-bar).
 

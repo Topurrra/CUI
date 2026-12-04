@@ -653,6 +653,8 @@ static cui_key cui__x11_key(KeySym ks) {
     case XK_Insert: return CUI_KEY_INSERT;
     case XK_bracketleft: return CUI_KEY_LEFT_BRACKET;
     case XK_bracketright: return CUI_KEY_RIGHT_BRACKET;
+    case XK_semicolon: return CUI_KEY_SEMICOLON;
+    case XK_apostrophe: return CUI_KEY_APOSTROPHE;
     default: return CUI_KEY_NONE;
     }
 }

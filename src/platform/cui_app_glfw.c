@@ -68,6 +68,8 @@ static cui_key cui__glfw_key(int k) {
     case GLFW_KEY_INSERT: return CUI_KEY_INSERT;
     case GLFW_KEY_LEFT_BRACKET: return CUI_KEY_LEFT_BRACKET;
     case GLFW_KEY_RIGHT_BRACKET: return CUI_KEY_RIGHT_BRACKET;
+    case GLFW_KEY_SEMICOLON: return CUI_KEY_SEMICOLON;
+    case GLFW_KEY_APOSTROPHE: return CUI_KEY_APOSTROPHE;
     default: return CUI_KEY_NONE;
     }
 }

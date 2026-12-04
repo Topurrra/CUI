@@ -1142,12 +1142,10 @@ static void td_init(void) {
     td_nodes[4].flags = CUI_TREE_HAS_CHILDREN;
     td_cursor = -1;
 }
-static void body_tree_table_drag(cui_ctx *ui) {
-    static const cui_grid_column cols[] = {
-        { "Name", 250, CUI_TEXT_LEFT, true, false, 0 }, { "Size", 90, CUI_TEXT_RIGHT, true, false, 1 }, { "Kind", 120, CUI_TEXT_LEFT, true, false, 2 },
-    };
-    cui_tree_table_begin(ui, "moves", cols, 3, td_nodes, TD_N, .height = CUI_PX(340), .cursor = &td_cursor, .guides = true,
-                         .label = td_label, .draggable = true);
+static const cui_grid_column td_cols[] = {
+    { "Name", 250, CUI_TEXT_LEFT, true, false, 0 }, { "Size", 90, CUI_TEXT_RIGHT, true, false, 1 }, { "Kind", 120, CUI_TEXT_LEFT, true, false, 2 },
+};
+static void td_rows(cui_ctx *ui) {
     int n;
     while ((n = cui_tree_table_row(ui)) >= 0) {
         bool folder = td_nodes[n].flags & CUI_TREE_HAS_CHILDREN;
@@ -1155,6 +1153,11 @@ static void body_tree_table_drag(cui_ctx *ui) {
         cui_data_grid_cell_text(ui, td_files[n].size);
         cui_data_grid_cell_text(ui, td_files[n].kind);
     }
+}
+static void body_tree_table_drag(cui_ctx *ui) {
+    cui_tree_table_begin(ui, "moves", td_cols, 3, td_nodes, TD_N, .height = CUI_PX(340), .cursor = &td_cursor, .guides = true,
+                         .label = td_label, .draggable = true);
+    td_rows(ui);
     cui_tree_table_end(ui);
 }
 static void scene_tree_table_drag(cui_ctx *ui, int f) {
@@ -1176,6 +1179,30 @@ static void scene_tree_table_drag(cui_ctx *ui, int f) {
     if (fr == 25) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
     if (fr >= 26 && fr <= 50) cui_input_mouse_move(ui, g.x + 110 + (fr - 26) * 3.0f, TD_ROW(2) + (TD_ROW(4) + 2 - TD_ROW(2)) * (fr - 26) / 24.0f);   /* onto render */
 #undef TD_ROW
+}
+/* A right click on a file: its row selected, the menu at the pointer. */
+static void body_tree_table_menu(cui_ctx *ui) {
+    cui_tree_table_begin(ui, "menu-tree", td_cols, 3, td_nodes, TD_N, .height = CUI_PX(340), .cursor = &td_cursor, .guides = true, .label = td_label);
+    td_rows(ui);
+    cui_tree_table_end(ui);
+    int node;
+    cui_tree_table_menu(ui, "menu-tree", &node) {
+        cui_menu_item(ui, "Open", .icon = CUI_ICON_EXTERNAL_LINK);
+        cui_menu_item(ui, "Rename", .icon = CUI_ICON_PENCIL, .shortcut = "F2");
+        cui_menu_item(ui, "Copy name", .icon = CUI_ICON_COPY);
+        cui_menu_separator(ui);
+        cui_menu_item(ui, "Delete", .icon = CUI_ICON_TRASH_2, .danger = true);
+    }
+}
+static void scene_tree_table_menu(cui_ctx *ui, int f) {
+    if (f >= 0) { frame_wrap(ui, body_tree_table_menu); return; }
+    int fr = -f - 1;
+    if (fr == 0) td_init();
+    cui_rect g = cui_get_rect(ui, cui_make_id(ui, "menu-tree"));
+    if (g.w <= 0) return;
+    if (fr == 4) cui_input_mouse_move(ui, g.x + 150, g.y + 40 + 32 * 3 + 16);   /* cui_treetable.c */
+    if (fr == 5) cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, true);
+    if (fr == 6) cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, false);
 }
 
 SCENE(tree_table) {
@@ -2464,6 +2491,64 @@ static void body_node_editor(cui_ctx *ui) {
         while (cui_node_deleted(ui, &id))
             if (id >= 0 && id < 6) ne_alive[id] = false;
         cui_node_editor_end(ui);
+    }
+}
+
+/* ---- board: a small mind map, its "Design" item selected ---- */
+static cui_rect bd_rect[6] = { { 370, 180, 190, 0 }, { 30, 30, 200, 0 }, { 30, 290, 200, 0 },
+                               { 690, 30, 200, 0 }, { 690, 220, 200, 0 }, { 380, 380, 170, 0 } };
+static bool bd_wire = true, bd_visual;
+static cui_node_view bd_view;
+static cui_id bd_design_card, bd_research_card;
+static void body_board(cui_ctx *ui);
+static void scene_board(cui_ctx *ui, int f) {
+    if (f < 0) {   /* click "Design" to select it, then pull a line from its top handle toward "Research" */
+        int t = -f - 1;
+        cui_rect d = cui_get_rect(ui, bd_design_card), l = cui_get_rect(ui, bd_research_card);
+        float hx = d.x + d.w * 0.5f, hy = d.y - 12, tx = l.x + 60, ty = l.y + l.h - 30;
+        if (t == 8) cui_input_mouse_move(ui, d.x + d.w - 30, d.y + 14);
+        if (t == 9) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+        if (t == 10) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+        if (t == 14) cui_input_mouse_move(ui, hx, d.y + 4);
+        if (t == 20) cui_input_mouse_move(ui, hx, hy);
+        if (t == 22) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+        if (t >= 23 && t <= 41) { float k = (t - 23) / 18.0f; cui_input_mouse_move(ui, hx + (tx - hx) * k, hy + (ty - hy) * k); }
+        return;
+    }
+    frame_wrap(ui, body_board);
+}
+static void bd_title(cui_ctx *ui, const char *title) { cui_text(ui, title, .font = CUI_FONT_MEDIUM); }
+static void body_board(cui_ctx *ui) {
+    static const cui_tone tones[6] = { CUI_TONE_ACCENT, CUI_TONE_INFO, CUI_TONE_VIOLET, CUI_TONE_TEAL, CUI_TONE_ROSE, CUI_TONE_NEUTRAL };
+    if (cui_board_begin(ui, "launch", &bd_view, .height = CUI_FILL, .minimap = true)) {
+        for (int i = 0; i < 6; i++) {
+            cui_board_item(ui, i, &bd_rect[i], .tone = tones[i], .radius = i == 5 ? -1.0f : 0.0f) {
+                switch (i) {
+                case 0: bd_title(ui, "Launch plan"); cui_text(ui, "First quarter 2027", .size = 12, .color = CUI_COLOR_TEXT_SECONDARY); break;
+                case 1:
+                    bd_title(ui, "Research");
+                    cui_text(ui, "Twelve interviews, survey of 400 users", .size = 12, .color = CUI_COLOR_TEXT_SECONDARY);
+                    break;
+                case 2:
+                    bd_title(ui, "Design");
+                    cui_checkbox(ui, "Wireframes", &bd_wire);
+                    cui_checkbox(ui, "Visual design", &bd_visual);
+                    break;
+                case 3: bd_title(ui, "Build"); cui_progress(ui, 0.62f); cui_text(ui, "62% of the milestones", .size = 12, .color = CUI_COLOR_TEXT_SECONDARY); break;
+                case 4: bd_title(ui, "Marketing"); cui_text(ui, "Landing page, press kit, launch video", .size = 12, .color = CUI_COLOR_TEXT_SECONDARY); break;
+                case 5: cui_text(ui, "Ask legal about the name", .size = 12, .align = CUI_TEXT_CENTER, .width = CUI_FILL); break;
+                }
+            }
+            if (i == 2) bd_design_card = cui_last_id(ui);
+            if (i == 1) bd_research_card = cui_last_id(ui);
+        }
+        /* each kind of line once: curves, an elbow, dashes, dots, arrowheads and a dot */
+        cui_board_link(ui, 1, 0, 1, .tone = tones[1], .end_cap = CUI_BOARD_CAP_ARROW, .label = "informs");
+        cui_board_link(ui, 2, 0, 2, .tone = tones[2], .path = CUI_BOARD_ELBOW, .end_cap = CUI_BOARD_CAP_ARROW);
+        cui_board_link(ui, 3, 0, 3, .tone = tones[3], .dash = CUI_BOARD_DASHED, .end_cap = CUI_BOARD_CAP_ARROW);
+        cui_board_link(ui, 4, 0, 4, .tone = tones[4], .path = CUI_BOARD_ELBOW, .start_cap = CUI_BOARD_CAP_DOT, .end_cap = CUI_BOARD_CAP_ARROW, .label = "after the beta");
+        cui_board_link(ui, 5, 4, 5, .path = CUI_BOARD_STRAIGHT, .dash = CUI_BOARD_DOTTED);
+        cui_board_end(ui);
     }
 }
 
@@ -4079,6 +4164,60 @@ static void scene_status_bar(cui_ctx *ui, int f) {
     }
     frame_wrap(ui, body_status_bar);
 }
+/* The title bar draws its window buttons only where the platform drops the system's title bar:
+ * this hook says it has, as the Win32 backend does with custom_title_bar. Setting it replaces the
+ * other platform hooks of this scene's context, also the web host's in the live docs. */
+static bool shot_window_frame(void *user, cui_window_frame *frame) {
+    (void)user;
+    frame->maximized = false;
+    frame->resizable = true;
+    return true;
+}
+static char tb_query[64];
+static void title_bar_sidebar(cui_ctx *ui) {
+    static const char *const pages[] = { "Home", "Inbox", "Starred" };
+    static const char *const icons[] = { CUI_ICON_HOUSE, CUI_ICON_INBOX, CUI_ICON_STAR };
+    cui_column(ui, .width = CUI_PX(200), .height = CUI_FILL, .bg = CUI_COLOR_SURFACE_MUTED) {
+        cui_title_bar(ui, "side", .icon = CUI_ICON_SQUARE_TERMINAL, .title = "Workspace", .no_window_buttons = true, .no_border = true) {
+            cui_spacer(ui);
+            cui_icon_button(ui, CUI_ICON_PANEL_LEFT, .size = CUI_SIZE_SM, .tooltip = "Hide sidebar");
+        }
+        cui_column(ui, .pad = 8, .gap = 2) {
+            for (int i = 0; i < 3; i++) cui_nav_item(ui, pages[i], .icon = icons[i], .selected = i == 0);
+        }
+    }
+}
+static void body_title_bar(cui_ctx *ui) {
+    WINDOW(ui) {
+        cui_row(ui, .width = CUI_FILL, .height = CUI_FILL) {
+            title_bar_sidebar(ui);
+            cui_separator(ui);
+            cui_column(ui, .width = CUI_FILL, .height = CUI_FILL) {
+                cui_title_bar(ui, "title") {
+                    cui_icon_button(ui, CUI_ICON_ARROW_LEFT, .size = CUI_SIZE_SM, .tooltip = "Back", .disabled = true);
+                    cui_icon_button(ui, CUI_ICON_ARROW_RIGHT, .size = CUI_SIZE_SM, .tooltip = "Forward");
+                    cui_spacer(ui);
+                    cui_search(ui, "find", tb_query, sizeof tb_query, .placeholder = "Search", .size = CUI_SIZE_SM, .width = CUI_PX(240));
+                    cui_spacer(ui);
+                    cui_icon_button(ui, CUI_ICON_SETTINGS, .size = CUI_SIZE_SM, .tooltip = "Settings");
+                }
+                cui_column(ui, .pad = 20, .gap = 6) {
+                    cui_text(ui, "Home", .size = 20, .font = CUI_FONT_MEDIUM);
+                    cui_text(ui, "Drag the empty part of either segment to move the window.", .color = CUI_COLOR_TEXT_MUTED);
+                }
+            }
+        }
+    }
+}
+static void scene_title_bar(cui_ctx *ui, int f) {
+    if (f < 0) {
+        f = -f - 1;
+        if (f == 0) cui_set_platform(ui, &(cui_platform_iface){ .window_frame = shot_window_frame });
+        if (f == 10) { cui_rect r = cui_get_rect(ui, nested_id(ui, "title", "#maximize")); move_to(ui, r, 0.5f, 0.5f); }
+        return;
+    }
+    frame_wrap(ui, body_title_bar);
+}
 static void body_document_tabs(cui_ctx *ui) {
     WINDOW(ui) {
         CHROME_TOP(ui) {
@@ -5242,7 +5381,8 @@ int main(int argc, char **argv) {
         { "checklist", scene_checklist, 500, 420, true }, { "toc", scene_toc_input, 760, 320, true },
         { "undo-toast", scene_undo, 460, 200, true },
         { "data-grid", scene_data_grid, 760, 312, true }, { "cell-grid", scene_cell_grid, 760, 300, true }, { "code-block", scene_code_block, 720, 340, true }, { "code-block-wrap", scene_code_block_wrap, 420, 470, true },
-        { "tree-table", scene_tree_table, 760, 576, true }, { "tree-table-drag", scene_tree_table_drag, 600, 420, true }, { "path-bar", scene_path_bar, 680, 330, true },
+        { "tree-table", scene_tree_table, 760, 576, true }, { "tree-table-drag", scene_tree_table_drag, 600, 420, true },
+        { "tree-table-menu", scene_tree_table_menu, 600, 420, true }, { "path-bar", scene_path_bar, 680, 330, true },
         { "json-view", scene_json_view, 560, 330, true }, { "markdown", scene_markdown, 700, 850, true }, { "markdown-emoji", scene_markdown_emoji, 600, 330, true }, { "markdown-vault", scene_markdown_vault, 560, 190, true }, { "markdown-callouts", scene_markdown_callouts, 560, 640, true },{ "markdown-images", scene_markdown_images, 560, 600, true },
         { "mermaid", scene_mermaid, 760, 960, true }, { "mermaid-more", scene_mermaid_more, 760, 480, true }, { "mermaid-cycles", scene_mermaid_cycles, 920, 640, true }, { "mermaid-back", scene_mermaid_back, 920, 1000, true }, { "mermaid-narrow", scene_mermaid_narrow, 420, 760, true }, { "mermaid-expand", scene_mermaid_expand, 420, 760, true }, { "mermaid-expand-wide", scene_mermaid_expand_wide, 1000, 600, true },
         { "code-editor", scene_code_editor, 760, 446, true },
@@ -5260,7 +5400,7 @@ int main(int argc, char **argv) {
         { "comments", scene_comments, 600, 370, true }, { "presence-ticker", scene_presence_ticker, 640, 170, true },
         { "carousel", scene_carousel, 700, 300, true }, { "compare-stack", scene_compare_stack, 860, 320, true },
         { "kanban", scene_kanban, 920, 480, true }, { "week-calendar", scene_week_calendar, 960, 520, true },
-        { "gantt", scene_gantt, 1000, 360, true }, { "node-editor", scene_node_editor, 1000, 540, true },
+        { "gantt", scene_gantt, 1000, 360, true }, { "node-editor", scene_node_editor, 1000, 540, true }, { "board", scene_board, 1000, 540, true },
         { "flame-graph", scene_flame, 1000, 300, true },
         { "regex-tester", scene_dev2_regex, 760, 330, true }, { "test-explorer", scene_dev2_tests, 800, 560, true }, { "stack-trace", scene_dev2_stack, 800, 400, true }, { "request-bar", scene_dev2_request, 800, 270, true }, { "uptime", scene_dev2_uptime, 900, 380, true }, { "time-histogram", scene_dev2_histogram, 940, 250, true }, { "coverage", scene_dev2_coverage, 860, 430, true }, { "blame", scene_dev2_blame, 940, 380, true }, { "feature-flags", scene_dev2_flags, 900, 320, true }, { "api-explorer", scene_dev2_api, 860, 510, true },
         { "kv-editor", scene_dev_kv, 720, 300, true }, { "problems", scene_dev_problems, 800, 410, true }, { "pipeline", scene_dev_pipeline, 960, 240, true }, { "query-builder", scene_dev_query, 760, 330, true }, { "schedule-picker", scene_dev_schedule, 600, 270, true }, { "keymap", scene_dev_keymap, 960, 420, true }, { "commit-graph", scene_dev_commits, 960, 380, true }, { "graph-view", scene_dev_graph, 1000, 400, true }, { "waterfall", scene_dev_waterfall, 1000, 420, true }, { "trace-view", scene_dev_trace, 1000, 380, true },
@@ -5279,6 +5419,7 @@ int main(int argc, char **argv) {
         { "app-chrome", scene_app_chrome, 900, 440, true }, { "menu-bar", scene_menu_bar, 640, 360, true },
         { "docking", scene_docking, 960, 560, true },
         { "toolbar", scene_toolbar, 640, 370, true }, { "status-bar", scene_status_bar, 820, 160, true },
+        { "title-bar", scene_title_bar, 820, 280, true },
         { "document-tabs", scene_document_tabs, 720, 230, true },
         { "dot-chart", scene_dot_chart, 900, 280, true, false, CUI_ACCENT_BLUE }, { "chart-annotations", scene_chart_annotations, 860, 300, true, false, CUI_ACCENT_BLUE },
         { "event-track", scene_event_track, 760, 130, true, false, CUI_ACCENT_BLUE }, { "readouts", scene_readouts, 860, 160, true, false, CUI_ACCENT_BLUE },

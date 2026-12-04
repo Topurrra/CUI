@@ -87,6 +87,8 @@ static cui_key cui__mac_key(NSEvent *e) {
     case '`': return CUI_KEY_GRAVE;
     case '[': return CUI_KEY_LEFT_BRACKET;
     case ']': return CUI_KEY_RIGHT_BRACKET;
+    case ';': return CUI_KEY_SEMICOLON;
+    case '\'': return CUI_KEY_APOSTROPHE;
     default: return CUI_KEY_NONE;
     }
 }

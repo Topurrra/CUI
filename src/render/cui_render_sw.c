@@ -2198,6 +2198,11 @@ static void cui__sw_paint_job(void *ctx, int j) {
     int x0 = jb[0], y0 = jb[1], x1 = jb[2], y1 = jb[3], row = jb[4];
     cui_color cc = dd->clear_color;
     uint8_t c4[4] = { cc.r, cc.g, cc.b, r->keep_alpha ? cc.a : 255 };
+    if (!r->keep_alpha && cc.a < 255) {   /* a window backdrop (upstream 1.5): the destination is premultiplied, so a translucent clear is too */
+        c4[0] = (uint8_t)((cc.r * cc.a + 127) / 255); c4[1] = (uint8_t)((cc.g * cc.a + 127) / 255);
+        c4[2] = (uint8_t)((cc.b * cc.a + 127) / 255); c4[3] = cc.a;
+        cc.r = c4[0]; cc.g = c4[1]; cc.b = c4[2];
+    }
     if (f->fmt == CUI_SW_BGRA) { c4[0] = cc.b; c4[2] = cc.r; }
     /* The last shape that paints all of this part opaque whatever is under it (occ: the inside of an
      * opaque rectangle or of an opaque picture) hides the clear and everything drawn before it:

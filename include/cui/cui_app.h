@@ -51,6 +51,24 @@ typedef enum cui_window_state {
     CUI_WINDOW_MINIMIZED
 } cui_window_state;
 
+/* The material behind the window. A backend maps these roles to its native
+ * material: a window, sidebar or popover material, a blur behind the window, or
+ * a translucent background. A backend that cannot provide one leaves the window
+ * opaque. The background is transparent where the material shows; the components
+ * stay opaque. On Win32, the software composition path keeps the native frame.
+ * On the layered fallback, translucency and always-on blur have no system
+ * title bar, border or shadow. Set custom_title_bar and draw cui_title_bar
+ * for a title bar there. */
+typedef enum cui_window_backdrop {
+    CUI_BACKDROP_NONE = 0,         /* an opaque window, the default */
+    CUI_BACKDROP_TRANSLUCENT = 1,  /* the desktop shows through the background; cui_app_set_backdrop_opacity sets how much */
+    CUI_BACKDROP_BLUR = 2,         /* a blur behind the window, following window focus */
+    CUI_BACKDROP_BLUR_ALWAYS = 3,  /* a blur that stays when the window is not focused */
+    CUI_BACKDROP_WINDOW = 4,      /* the window material: Mica, or window vibrancy */
+    CUI_BACKDROP_SIDEBAR = 5,     /* the sidebar or tabbed variant: Mica Alt, or sidebar vibrancy */
+    CUI_BACKDROP_POPOVER = 6      /* the transient variant: desktop Acrylic, or popover vibrancy */
+} cui_window_backdrop;
+
 /* Where the window is when it is neither maximized nor minimized, and whether it is maximized:
  * what an app saves when it closes (cui_app_placement) and hands back as cui_app_desc.placement
  * to open where it was. x and y are the top-left corner of the window's content in desktop
@@ -147,6 +165,11 @@ typedef struct cui_app_desc {
      * min_height, and placed inside it: a 1200 x 780 window on a 1366 x 768 screen at 125% opens at about
      * 1093 x 545. Off: the size is used as given, as before. Ignored elsewhere. */
     bool fit_work_area;
+    /* The app draws the title bar with cui_title_bar: the system's title bar goes, and the
+     * window keeps its border, shadow and resizing. On Windows; elsewhere the system's title
+     * bar stays and cui_title_bar is a bar without window buttons.
+     * Default: the system's title bar. */
+    bool custom_title_bar;
 } cui_app_desc;
 
 /* What cui_app_desc.hit_test returns. */
@@ -159,6 +182,13 @@ typedef enum cui_window_hit {
 } cui_window_hit;
 
 CUI_API cui_app *cui_app_create(const cui_app_desc *desc);
+/* As cui_app_create, with a backdrop requested before the window is shown.
+ * Pass NULL for default window options. An unsupported or unknown role does not
+ * prevent creation; check cui_app_backdrop for the applied role. On Win32 this
+ * opts an automatic or software window into composition where available, even
+ * with CUI_BACKDROP_NONE. backdrop_opacity is for the translucent background only:
+ * 0 is fully transparent, 255 is opaque. */
+CUI_API cui_app *cui_app_create_with_backdrop(const cui_app_desc *desc, cui_window_backdrop backdrop, uint8_t backdrop_opacity);
 CUI_API void cui_app_destroy(cui_app *app);
 
 /* Presents the previous frame, waits for input or animation, then begins a
@@ -215,12 +245,41 @@ CUI_API bool cui_app_position(cui_app *app, int *x, int *y);
 
 /* Creates the app, calls frame() until the window closes, destroys it. */
 CUI_API int cui_app_run(const cui_app_desc *desc, void (*frame)(cui_ctx *ui, void *user), void *user);
+/* As cui_app_run, with the startup options of cui_app_create_with_backdrop. */
+CUI_API int cui_app_run_with_backdrop(const cui_app_desc *desc, cui_window_backdrop backdrop, uint8_t backdrop_opacity,
+                                      void (*frame)(cui_ctx *ui, void *user), void *user);
 
 /* The functions below take NULL for "the app that is running", which is how a
  * cui_app_run callback reaches its window: cui_app_quit(NULL). */
 /* Ends the loop after the current frame: cui_app_frame returns false, cui_app_run returns. */
 CUI_API void cui_app_quit(cui_app *app);
 CUI_API void cui_app_set_title(cui_app *app, const char *title);
+/* Switches between the native caption (false) and a caption drawn with
+ * cui_title_bar (true) on the existing window. Call on the window thread. If
+ * the client size changes during a frame, that frame is not presented. Returns
+ * true on success, false if unsupported or if the current window cannot draw
+ * the requested caption (for example, a layered Win32 window has no native
+ * caption). Win32 only. */
+CUI_API bool cui_app_set_custom_title_bar(cui_app *app, bool custom);
+/* True if the app draws its own title bar. */
+CUI_API bool cui_app_custom_title_bar(cui_app *app);
+/* Call the backdrop functions on the window thread. Returns true if the
+ * requested role is already in use or is applied immediately. On Win32 with
+ * DirectComposition, always-on blur requested before a visible present may
+ * return false while pending. Check cui_app_backdrop after presenting; a new
+ * valid request replaces a pending one. An unknown value returns false without
+ * changing the backdrop. */
+CUI_API bool cui_app_set_backdrop(cui_app *app, cui_window_backdrop backdrop);
+/* The role in use, after any platform fallback; CUI_BACKDROP_NONE without an app. */
+CUI_API cui_window_backdrop cui_app_backdrop(cui_app *app);
+/* Sets the opacity of the translucent background (not the controls), including
+ * for the next switch to CUI_BACKDROP_TRANSLUCENT: 0 is transparent, 255 opaque.
+ * Call on the window thread. cui_app_create and cui_app_run default it to 0, so
+ * a window switched to CUI_BACKDROP_TRANSLUCENT without setting it first has a
+ * fully transparent background. */
+CUI_API void cui_app_set_backdrop_opacity(cui_app *app, uint8_t opacity);
+/* The opacity CUI_BACKDROP_TRANSLUCENT uses, or 0 without an app or in the web build. */
+CUI_API uint8_t cui_app_backdrop_opacity(cui_app *app);
 /* The window's size in logical points (the same units as cui_app_desc.width). */
 CUI_API void cui_app_set_size(cui_app *app, int width, int height);
 CUI_API cui_vec2 cui_app_size(cui_app *app);
@@ -300,7 +359,8 @@ CUI_API int cui_app_file_dialog_multi(cui_app *app, const cui_file_dialog_opts *
 CUI_API bool cui_app_open_url(const char *url);
 
 /* Renders the entire current UI into an RGBA buffer (any backend).
- * The buffer can be empty or reused. Returns false when it is too small. */
+ * The buffer can be empty or reused. Returns false when it is too small or
+ * when a window frame change invalidated the current UI viewport. */
 CUI_API bool cui_app_screenshot(cui_app *app, void *rgba, int width, int height);
 
 /* ---- The caret and idle frames: opt-in costs saved at rest ---- */

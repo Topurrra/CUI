@@ -40,9 +40,12 @@ static bool cui__env_is(const char *name, const char *value) {
 #endif
 
 #if CUI__APP_GPU && defined(__linux__)
-/* The X11 backend's window as cui_gpu_create takes it, with its current size; the
+/* The X11 or Wayland backend's window as cui_gpu_create takes it, with its current size; the
  * other Linux backends (GLFW, SDL) do not have one. */
 extern cui_x11_window *cui__plat_x11_window(cui_app *app) __attribute__((weak));
+/* The Wayland backend's: false when a frame must not be drawn now (the window is hidden, and a
+ * presentation would wait for it without end, or the window took another size than w by h). */
+extern bool cui__plat_gpu_frame(cui_app *app, int width, int height) __attribute__((weak));
 #endif
 
 static void cui__app_make_software(cui_app *app) {
@@ -82,10 +85,17 @@ static void cui__app_drop_gl_start(cui_app *app) {
     app->gl_starting = false;
 }
 
-cui_app *cui_app_create(const cui_app_desc *desc) {
+static bool cui__app_known_backdrop(cui_window_backdrop role) {
+    return role >= CUI_BACKDROP_NONE && role <= CUI_BACKDROP_POPOVER;
+}
+
+static cui_app *cui__app_create(const cui_app_desc *desc, cui_window_backdrop backdrop, uint8_t opacity, bool opt_in) {
     cui_app *app = calloc(1, sizeof *app);
     if (!app) return NULL;
     if (desc) app->desc = *desc;
+    app->backdrop.opt_in = opt_in && cui__app_known_backdrop(backdrop);
+    app->backdrop.initial = cui__app_known_backdrop(backdrop) ? backdrop : CUI_BACKDROP_NONE;
+    app->backdrop.opacity = opacity;
     cui_app_desc *d = &app->desc;
     if (!d->title) d->title = "CUI";
     snprintf(app->title, sizeof app->title, "%s", d->title);
@@ -149,7 +159,7 @@ cui_app *cui_app_create(const cui_app_desc *desc) {
         app->gl_counted = true;
         cui__gl_apps++;
     }
-    if (want_gl && d->renderer == CUI_RENDERER_AUTO && !getenv("CUI_RENDERER") && !getenv("CUI_SCREENSHOT") && !d->hidden)
+    if (want_gl && !app->backdrop.opt_in && d->renderer == CUI_RENDERER_AUTO && !getenv("CUI_RENDERER") && !getenv("CUI_SCREENSHOT") && !d->hidden)
         app->gl_starting = cui__plat_gl_begin_async(app);
     cui_ctx_desc cd;
     memset(&cd, 0, sizeof cd);
@@ -171,12 +181,12 @@ cui_app *cui_app_create(const cui_app_desc *desc) {
      * CUI_RENDERER_GPU, or CUI_RENDERER=gpu or its name (d3d12, vulkan, metal) */
     if (d->renderer == CUI_RENDERER_GPU || cui__env_is("CUI_RENDERER", "gpu") || cui__env_is("CUI_RENDERER", CUI__APP_GPU_NAME)) {
 #if defined(__linux__)
-        void *gpu_window = cui__plat_x11_window ? cui__plat_x11_window(app) : NULL;   /* only the X11 backend lends its window */
+        void *gpu_window = cui__plat_x11_window ? cui__plat_x11_window(app) : NULL;   /* only the X11 and Wayland backends lend their window */
 #else
         void *gpu_window = cui__plat_native(app);
 #endif
         const char *plat = cui__plat_name();
-        if (gpu_window && (!strcmp(plat, "win32") || !strcmp(plat, "cocoa") || !strcmp(plat, "x11")))
+        if (gpu_window && (!strcmp(plat, "win32") || !strcmp(plat, "cocoa") || !strcmp(plat, "x11") || !strcmp(plat, "wayland")))
             app->gpu = cui_gpu_create(gpu_window, !d->no_vsync);
         if (!app->gpu) fprintf(stderr, "cui: the %s renderer is unavailable\n", CUI__APP_GPU_NAME);
     }
@@ -184,12 +194,16 @@ cui_app *cui_app_create(const cui_app_desc *desc) {
 #if CUI__APP_GPU
     if (app->gpu) want_gl = false;
 #endif
+    if (app->backdrop.software_presenter) {   /* a composition window presents software frames only */
+        want_gl = false;
+        cui__app_drop_gl_start(app);
+    }
     if (!app->gl_starting && want_gl && cui__plat_gl_create(app, !d->no_vsync)) {
         app->gl = cui_gl_create(cui__plat_gl_proc);
         /* OpenGL drawn on the CPU (a virtual machine, a remote session) costs several times
          * what the software renderer does, as that one redraws only what changed. Where the
          * window can take a software picture as well, Auto goes software. */
-        bool can_switch = !strcmp(cui__plat_name(), "x11") || !strcmp(cui__plat_name(), "win32");
+        bool can_switch = !strcmp(cui__plat_name(), "x11") || !strcmp(cui__plat_name(), "wayland") || !strcmp(cui__plat_name(), "win32");
         if (app->gl && cui_gl_is_software(app->gl) && d->renderer == CUI_RENDERER_AUTO && can_switch && !cui__env_is("CUI_RENDERER", "opengl")) {
             cui_gl_destroy(app->gl);
             app->gl = NULL;
@@ -209,13 +223,21 @@ cui_app *cui_app_create(const cui_app_desc *desc) {
         if (d->renderer == CUI_RENDERER_OPENGL) fprintf(stderr, "cui: OpenGL unavailable, using the software renderer\n");
         cui__app_make_software(app);
     }
+    /* Apply before showing the window, now that the backend knows the renderer. */
+    (void)cui_app_set_backdrop(app, app->backdrop.initial);
     cui_platform_iface pi;
     memset(&pi, 0, sizeof pi);
     pi.user = app;
-    /* backends may already have set clipboard/cursor callbacks */
+    /* merge the missing clipboard callbacks into any callbacks the app
+     * already installed via cui_set_platform, rather than replacing them */
     cui_ctx *ui = app->ui;
     if (!ui->platform.set_clipboard) { pi.set_clipboard = cui__app_set_clip; pi.get_clipboard = cui__app_get_clip; }
-    else pi = ui->platform;
+    else { pi.set_clipboard = ui->platform.set_clipboard; pi.get_clipboard = ui->platform.get_clipboard; }
+    if (ui->platform.set_cursor) pi.set_cursor = ui->platform.set_cursor;
+    if (ui->platform.set_text_input_rect) pi.set_text_input_rect = ui->platform.set_text_input_rect;
+    if (ui->platform.draw_emoji) pi.draw_emoji = ui->platform.draw_emoji;
+    if (ui->platform.window_frame) pi.window_frame = ui->platform.window_frame;
+    if (ui->platform.window_button) pi.window_button = ui->platform.window_button;
     cui_set_platform(ui, &pi);
     if (d->follow_system_caret) cui_set_caret_blink(ui, cui_system_caret_blink());   /* the caret rests as the system's does */
     app->running = true;
@@ -229,6 +251,14 @@ cui_app *cui_app_create(const cui_app_desc *desc) {
     if (!d->hidden) cui__plat_show(app);
     cui__current_app = app;
     return app;
+}
+
+cui_app *cui_app_create(const cui_app_desc *desc) {
+    return cui__app_create(desc, CUI_BACKDROP_NONE, 0, false);
+}
+
+cui_app *cui_app_create_with_backdrop(const cui_app_desc *desc, cui_window_backdrop backdrop, uint8_t opacity) {
+    return cui__app_create(desc, backdrop, opacity, true);
 }
 
 void cui_app_destroy(cui_app *app) {
@@ -271,6 +301,55 @@ void cui_app_set_title(cui_app *app, const char *title) {
     if (!app) return;
     snprintf(app->title, sizeof app->title, "%s", title ? title : "");
     cui__plat_set_title(app, app->title);
+    app->force_present = true;   /* a layered title bar is part of the presented frame */
+    cui_request_redraw(app->ui);
+}
+
+bool cui_app_custom_title_bar(cui_app *app) {
+    app = cui__app_or_current(app);
+    return app && app->title_bar;
+}
+
+bool cui_app_set_custom_title_bar(cui_app *app, bool custom) {
+    app = cui__app_or_current(app);
+    if (!app || !app->set_custom_title_bar || !app->set_custom_title_bar(app, custom)) return false;
+    app->force_present = true;
+    cui_request_redraw(app->ui);
+    return true;
+}
+
+void cui__app_set_applied_backdrop(cui_app *app, cui_window_backdrop role) {
+    app->backdrop.active = role;
+    app->force_present = true;   /* even a failed switch can change native presentation state */
+    cui_request_redraw(app->ui);
+}
+
+bool cui_app_set_backdrop(cui_app *app, cui_window_backdrop backdrop) {
+    app = cui__app_or_current(app);
+    if (!app || !cui__app_known_backdrop(backdrop)) return false;
+    if (backdrop == app->backdrop.active && app->backdrop.pending == CUI_BACKDROP_NONE) return true;
+    if (!app->backdrop.apply) return false;   /* an opaque-only backend starts and stays at NONE */
+    app->backdrop.pending = CUI_BACKDROP_NONE;
+    cui_window_backdrop applied = app->backdrop.apply(app, backdrop);
+    cui__app_set_applied_backdrop(app, applied);
+    return applied == backdrop;
+}
+
+cui_window_backdrop cui_app_backdrop(cui_app *app) {
+    app = cui__app_or_current(app);
+    return app ? app->backdrop.active : CUI_BACKDROP_NONE;
+}
+
+void cui_app_set_backdrop_opacity(cui_app *app, uint8_t opacity) {
+    app = cui__app_or_current(app);
+    if (!app || app->backdrop.opacity == opacity) return;
+    app->backdrop.opacity = opacity;
+    if (app->backdrop.active == CUI_BACKDROP_TRANSLUCENT) cui_request_redraw(app->ui);
+}
+
+uint8_t cui_app_backdrop_opacity(cui_app *app) {
+    app = cui__app_or_current(app);
+    return app ? app->backdrop.opacity : 0;
 }
 
 void cui_app_set_size(cui_app *app, int w, int h) { app = cui__app_or_current(app); if (app) cui__plat_set_size(app, w, h); }
@@ -314,12 +393,24 @@ void cui__app_set_clipboard_cache(cui_app *app, const char *utf8) {
     if (app->clipboard) memcpy(app->clipboard, utf8, n + 1);
 }
 
+/* What the renderers draw: the backdrop decides the alpha of the background, and without one it
+ * stays opaque whatever alpha the theme's background has, as before backdrops. The software and
+ * OpenGL renderers clear premultiplied, so 255 draws the theme's color unchanged. */
+static cui_draw_data cui__app_draw_data(const cui_app *app) {
+    cui_draw_data frame = *cui_get_draw_data(app->ui);
+    cui_window_backdrop role = app->backdrop.active;
+    frame.clear_color.a = role == CUI_BACKDROP_NONE ? 255 : role == CUI_BACKDROP_TRANSLUCENT ? app->backdrop.opacity : 0;
+    return frame;
+}
+
 void cui__app_render(cui_app *app) {
     if (app->in_frame) {
         cui_end_frame(app->ui);
         app->in_frame = false;
     }
-    const cui_draw_data *dd = cui_get_draw_data(app->ui);
+    if (app->discard_frame) return;
+    cui_draw_data frame = cui__app_draw_data(app);
+    const cui_draw_data *dd = &frame;
     int w = dd->width_px, h = dd->height_px;
     if (w <= 0 || h <= 0) return;
     CUI__PROBE(CUI_PROBE_RENDER);
@@ -327,14 +418,17 @@ void cui__app_render(cui_app *app) {
     if (app->gpu) {
 #if defined(__linux__)
         cui__plat_x11_window(app);   /* the renderer reads the window's size from it */
+        if (!cui__plat_gpu_frame || cui__plat_gpu_frame(app, w, h))
 #endif
         cui_gpu_render(app->gpu, dd);
+        app->force_present = false;
     } else
 #endif
     if (app->gl) {
         cui_gl_render(app->gl, dd, true);
         CUI__PROBE(CUI_PROBE_PRESENT);
         cui__plat_gl_swap(app);
+        app->force_present = false;
     } else {
         if (w != app->sw_w || h != app->sw_h) {
             free(app->sw_pixels);
@@ -353,14 +447,15 @@ void cui__app_render(cui_app *app) {
             if (changed) { x0 = CUI_MIN(x0, dx); y0 = CUI_MIN(y0, dy); x1 = CUI_MAX(x1, dx + dw); y1 = CUI_MAX(y1, dy + dh); }
             if (x0 < x1 && y0 < y1) { changed = true; dx = x0; dy = y0; dw = x1 - x0; dh = y1 - y0; }
         }
-        if (app->force_present || !app->presented_once || (changed && !cui__plat_present_part(app, app->sw_pixels, w, h, w * 4, dx, dy, dw, dh))) {
+        bool full = app->force_present || !app->presented_once;
+        app->force_present = false;   /* the presenter can request a retry on the next redraw */
+        app->force_part = false;
+        if (full || (changed && !cui__plat_present_part(app, app->sw_pixels, w, h, w * 4, dx, dy, dw, dh))) {
             cui__plat_present(app, app->sw_pixels, w, h, w * 4);
             app->presents_full++;
         } else if (changed) {
             app->presents_part++;
         }
-        app->force_present = false;
-        app->force_part = false;
     }
     app->presented_once = true;
     app->last_present = cui__plat_now();
@@ -377,6 +472,7 @@ static void cui__app_begin(cui_app *app) {
     app->last_time = now;
     if (dt <= 0) dt = 1.0f / 120.0f;
     cui_begin_frame(app->ui, dt);
+    app->discard_frame = false;
     app->in_frame = true;
     app->woken = false;
 }
@@ -391,7 +487,7 @@ static void cui__app_finish(cui_app *app) {
         app->typed_at = app->idle_since;
     }
     app->wake_seen = -2;   /* the timers of the frame just drawn count from now */
-    if (app->screenshot_path && ++app->frames >= app->screenshot_frames) {
+    if (!app->discard_frame && app->screenshot_path && ++app->frames >= app->screenshot_frames) {
         const cui_draw_data *dd = cui_get_draw_data(app->ui);
         int w = dd->width_px, h = dd->height_px;
         unsigned char *px = malloc((size_t)w * (size_t)h * 4);
@@ -576,8 +672,7 @@ void cui__app_live_frame(cui_app *app) {
     app->in_live_resize = false;
 }
 
-int cui_app_run(const cui_app_desc *desc, void (*frame)(cui_ctx *ui, void *user), void *user) {
-    cui_app *app = cui_app_create(desc);
+static int cui__app_run(cui_app *app, void (*frame)(cui_ctx *ui, void *user), void *user) {
     if (!app) return 1;
     app->frame_cb = frame;
     app->frame_user = user;
@@ -588,8 +683,18 @@ int cui_app_run(const cui_app_desc *desc, void (*frame)(cui_ctx *ui, void *user)
     return 0;
 }
 
+int cui_app_run(const cui_app_desc *desc, void (*frame)(cui_ctx *ui, void *user), void *user) {
+    return cui__app_run(cui_app_create(desc), frame, user);
+}
+
+int cui_app_run_with_backdrop(const cui_app_desc *desc, cui_window_backdrop backdrop, uint8_t opacity,
+                              void (*frame)(cui_ctx *ui, void *user), void *user) {
+    return cui__app_run(cui_app_create_with_backdrop(desc, backdrop, opacity), frame, user);
+}
+
 /** Renders a complete screenshot of the current UI. */
 bool cui_app_screenshot(cui_app *app, void *rgba, int width, int height) {
+    if (app->discard_frame) return false;
     const cui_draw_data *dd = cui_get_draw_data(app->ui);
     if (width < dd->width_px || height < dd->height_px || !rgba) return false;
 #if CUI__APP_GPU
@@ -609,7 +714,8 @@ bool cui_app_screenshot(cui_app *app, void *rgba, int width, int height) {
     }
 #endif
     if (app->in_frame) cui__app_render(app);
-    dd = cui_get_draw_data(app->ui);
+    cui_draw_data frame = cui__app_draw_data(app);
+    dd = &frame;
     int w = dd->width_px, h = dd->height_px;
     if (app->gl) {
         /* re-render without swapping so the back buffer holds the frame */
@@ -663,6 +769,24 @@ void cui_app_maximize(cui_app *app) {
 void cui_app_minimize(cui_app *app) { app = cui__app_or_current(app); if (app) cui__plat_minimize(app); }
 void cui_app_restore(cui_app *app) { app = cui__app_or_current(app); if (app) cui__plat_restore(app); }
 void cui_app_set_position(cui_app *app, int x, int y) { app = cui__app_or_current(app); if (app) cui__plat_set_position(app, x, y); }
+
+bool cui__app_window_frame(void *user, cui_window_frame *frame) {
+    cui_app *app = user;
+    if (!app->title_bar) return false;
+    frame->maximized = cui__plat_window_state(app) == CUI_WINDOW_MAXIMIZED;
+    frame->resizable = !app->desc.fixed_size;
+    return true;
+}
+
+void cui__app_window_button(void *user, cui_window_button button) {
+    cui_app *app = user;
+    switch (button) {
+    case CUI_WINDOW_BUTTON_MINIMIZE: cui_app_minimize(app); break;
+    case CUI_WINDOW_BUTTON_MAXIMIZE: cui_app_maximize(app); break;
+    case CUI_WINDOW_BUTTON_RESTORE: cui_app_restore(app); break;
+    case CUI_WINDOW_BUTTON_CLOSE: cui_app_quit(app); break;   /* as the system's close button */
+    }
+}
 
 cui_window_state cui_app_window_state(cui_app *app) {
     app = cui__app_or_current(app);

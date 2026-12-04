@@ -46,6 +46,7 @@ cui_app_destroy(app);
 | `placement` | Where to open: a placement saved with `cui_app_placement`, so the window reopens with the size, place and maximized state it had. See [Reopen where it was](#reopen-where-it-was). |
 | `start_maximized` | Open maximized: a placement with the maximized state, without a size or place. A Windows shortcut set to minimized or maximized still wins, and a `fixed_size` window is not maximized. |
 | `x`, `y`, `has_pos` | With `has_pos`, open with the top-left corner of the content at `x`, `y`, in the coordinates of a placement and of `cui_app_position`. It is a placement with that place and `width` by `height`, so a place on no monitor is left to the system; a `placement` with a place comes first. |
+| `custom_title_bar` | The app draws the title bar with `cui_title_bar` instead of the system. See [Your own title bar](#your-own-title-bar). |
 
 ## The window
 
@@ -72,6 +73,8 @@ if (cui_button(ui, "Minimize")) cui_app_minimize(NULL);
 if (cui_app_window_state(NULL) == CUI_WINDOW_MAXIMIZED && cui_button(ui, "Restore")) cui_app_restore(NULL);
 ```
 
+For a translucent or system-material background, use `cui_app_create_with_backdrop` or `cui_app_run_with_backdrop`, or switch at runtime with `cui_app_set_backdrop`. See [Window backgrounds](platform.md#window-backgrounds) for the roles and fallbacks.
+
 ### Reopen where it was
 
 Save `cui_app_placement` before the window closes and hand it back as `cui_app_desc.placement`. The window then opens with the size and place it had, and maximized if it was:
@@ -86,6 +89,16 @@ cui_app *next = cui_app_create(&(cui_app_desc){ .title = "Notes", .placement = &
 ```
 
 A placement holds the size and place the window has when it is neither maximized nor minimized, and whether it is maximized, so a window closed maximized reopens maximized and restores to its normal size. For a minimized window it holds the state the window comes back in: one closed from the taskbar reopens maximized if it was minimized from maximized. The size is in points; the position is the top-left corner of the window's content in desktop coordinates (pixels on Windows and X11, points on macOS), only to be passed back. A place on a monitor that is no longer there is left to the system. Wayland lets a window neither read nor choose its place: there `has_position` is false and the compositor places the window.
+
+### Your own title bar
+
+With `.custom_title_bar = true` the system's title bar goes and the app draws one with [`cui_title_bar`](components-more.md#title-bar), with its own controls beside the window buttons. The window keeps its border, shadow and resizing on every edge, the bar's empty space moves it, a double click there maximizes it, and on Windows 11 the maximize button opens the snap layouts. This works on Windows. Everywhere else the system keeps its title bar and `cui_title_bar` is an ordinary bar without window buttons, so the same layout works there. Run [`examples/titlebar.c`](../examples/titlebar.c), and with `--system-frame` to compare.
+
+Win32 software windows created with `cui_app_create_with_backdrop` keep their native frame across all backdrop modes when DirectComposition is available. On the fallback path, `CUI_BACKDROP_TRANSLUCENT` and `CUI_BACKDROP_BLUR_ALWAYS` use a layered window with no system title bar, border, or shadow. Set `.custom_title_bar = true` and draw `cui_title_bar` if you need a caption on that path. On Win32, call `cui_app_set_custom_title_bar(app, true)` or `cui_app_set_custom_title_bar(app, false)` on the window thread to switch captions without recreating the window. Use `cui_app_custom_title_bar(app)` to check whether to draw `cui_title_bar`. If a switch changes the client size during a frame, CUI does not present that frame; the next frame uses the new size. See [Platforms](platform.md#window-backgrounds) and [`examples/backdrop.c`](../examples/backdrop.c).
+
+```c
+cui_app_run(&(cui_app_desc){ .title = "Workspace", .custom_title_bar = true }, frame, NULL);
+```
 
 `cui_app_native_window` returns the system's handle (an `HWND`, an `NSWindow *`, an X11 `Window`, an `SDL_Window *` or a `GLFWwindow *`) for the things CUI does not wrap, such as a window icon or a system tray entry. `cui_app_backend` names the backend in use.
 
@@ -161,7 +174,16 @@ Ask for a shortcut in the frame function, and skip it while the user is typing:
 if (!cui_wants_keyboard(ui) && cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_S)) save();
 ```
 
-`CUI_MOD_PRIMARY` is Command on macOS and Ctrl elsewhere. `cui_key_pressed`, `cui_key_down`, `cui_mouse_pos`, `cui_mouse_down` and `cui_mouse_clicked` read the raw state, and `cui_wants_mouse` is true while the pointer is over a component or held by one. Files dropped on the window arrive through `cui_dropped_file_count` and `cui_dropped_file`.
+`cui_wants_keyboard` answers the same anywhere in the frame function, also before the field that has the focus is built, so a shortcut checked at the top of the frame stays quiet while the user types.
+
+To move the cursor into a field from a shortcut, such as `/` for search, pass the field's id to `cui_focus_id`. Any focusable control takes the focus when it is next built, in this frame or a later one, and `cui_focus_id(ui, 0)` clears the focus:
+
+```c
+if (!cui_wants_keyboard(ui) && cui_key_pressed(ui, CUI_KEY_SLASH)) cui_focus_id(ui, cui_make_id(ui, "Search"));
+cui_search(ui, "Search", query, sizeof query);
+```
+
+`CUI_MOD_PRIMARY` is Command on macOS and Ctrl elsewhere. Besides letters, digits, F1 to F12 and the editing keys, `cui_key` has the punctuation keys `-` `=` `,` `.` `/` (`CUI_KEY_MINUS` to `CUI_KEY_SLASH`) and `[` `]` `;` `'` `\` `` ` `` (`CUI_KEY_LEFT_BRACKET`, `CUI_KEY_RIGHT_BRACKET`, `CUI_KEY_SEMICOLON`, `CUI_KEY_APOSTROPHE`, `CUI_KEY_BACKSLASH`, `CUI_KEY_GRAVE`), named for where they sit on a US keyboard. `cui_key_pressed`, `cui_key_down`, `cui_mouse_pos`, `cui_mouse_down` and `cui_mouse_clicked` read the raw state, and `cui_wants_mouse` is true while the pointer is over a component or held by one. Files dropped on the window arrive through `cui_dropped_file_count` and `cui_dropped_file`.
 
 ## Shipping
 
@@ -176,6 +198,6 @@ The result is one executable. The library, the fonts and the icons are inside it
 
 - **Windows:** the app has no console window. Add an icon and version details with your own `.rc` file, as for any Windows program.
 - **macOS:** the build gives a plain executable. To get an app with an icon in the Dock, set `MACOSX_BUNDLE` on your target and supply an `Info.plist`, as for any CMake app. An unsigned app is stopped by Gatekeeper on other people's machines until you sign and notarize it.
-- **Linux:** the app needs `libX11` at run time, which desktop systems have (through XWayland on Wayland). OpenGL is loaded when it is present, and the software renderer is used when it is not, so the app also starts on a machine with no GPU driver.
+- **Linux:** the app needs `libX11` at run time, which desktop systems have (through Xwayland on a Wayland desktop). Built with `-DCUI_PLATFORM=wayland` it opens a native Wayland window and needs `libwayland-client`, `libwayland-egl`, `libwayland-cursor` and `libxkbcommon` instead ([Platforms](platform.md)). OpenGL is loaded when it is present, and the software renderer is used when it is not, so the app also starts on a machine with no GPU driver.
 
 CUI is MIT licensed. The fonts and icons inside your executable have their own licenses, which ask you to keep their notices: ship [THIRD_PARTY.md](../THIRD_PARTY.md) and the license files it names with your app, or build with your own fonts (`CUI_NO_DEFAULT_FONTS`, see [Getting started](getting-started.md#options)).

@@ -416,6 +416,13 @@ cui_rect cui__prev_rect(cui_ctx *ui, cui_id id) {
     return r;
 }
 
+#ifdef CUI_TEXT_SHAPING
+bool cui__prev_rtl(cui_ctx *ui, cui_id id) {
+    cui_state_entry *e = cui__state_find(ui, id);
+    return e && e->has_rect && e->rtl;
+}
+#endif
+
 bool cui__has_prev_rect(cui_ctx *ui, cui_id id) {
     cui_state_entry *e = cui__state_find(ui, id);
     return e && e->has_rect;
@@ -597,6 +604,72 @@ void cui_input_scroll(cui_ctx *ui, float dx, float dy) {
     cui__poke(ui);
 }
 
+/* ---- multi-touch ---- */
+
+static bool cui__touch_slot(int finger) { return finger >= 0 && finger < CUI_TOUCH_MAX; }
+
+/* the active touch that landed earliest; on the frame the last finger lifts,
+ * the lifted touch that landed earliest; otherwise -1 */
+static int cui__touch_first(cui_ctx *ui) {
+    int best = -1, lifted = -1;
+    for (int i = 0; i < CUI_TOUCH_MAX; i++) {
+        if (ui->tdown[i] && (best < 0 || ui->tland[i] < ui->tland[best])) best = i;
+        if (ui->treleased[i] && (lifted < 0 || ui->tland[i] < ui->tland[lifted])) lifted = i;
+    }
+    return best >= 0 ? best : lifted;
+}
+
+void cui_input_touch(cui_ctx *ui, int finger, bool down, float x, float y) {
+    if (!cui__touch_slot(finger)) return;
+    const cui_input_event event = { .kind = CUI_INPUT_TOUCH, .finger = finger, .position = {x, y}, .down = down };
+    if (cui__input_handled(ui, &event)) return;
+    cui__poke(ui);
+    if (down && !ui->tdown[finger]) { ui->tpressed[finger] = true; ui->tland[finger] = ui->tland_seq++; }
+    if (!down && ui->tdown[finger]) ui->treleased[finger] = true;
+    if (down || ui->tdown[finger]) { ui->tx[finger] = x; ui->ty[finger] = y; }   /* where it lifted stays readable this frame */
+    ui->tdown[finger] = down;
+}
+
+void cui_input_touch_move(cui_ctx *ui, int finger, float x, float y) {
+    if (!cui__touch_slot(finger)) return;
+    const cui_input_event event = { .kind = CUI_INPUT_TOUCH_MOVE, .finger = finger, .position = {x, y}, .down = true };
+    if (cui__input_handled(ui, &event)) return;
+    if (!ui->tdown[finger]) return;
+    if (x != ui->tx[finger] || y != ui->ty[finger]) cui__poke(ui);
+    ui->tx[finger] = x; ui->ty[finger] = y;
+}
+
+void cui_input_touch_cancel(cui_ctx *ui, int finger) {
+    if (!cui__touch_slot(finger)) return;
+    cui_input_touch(ui, finger, false, ui->tx[finger], ui->ty[finger]);
+}
+
+int cui_touch_count(cui_ctx *ui) {
+    int n = 0;
+    for (int i = 0; i < CUI_TOUCH_MAX; i++) n += ui->tdown[i];
+    return n;
+}
+
+bool cui_touch_down(cui_ctx *ui, int finger) {
+    if (finger < 0) finger = cui__touch_first(ui);
+    return cui__touch_slot(finger) && ui->tdown[finger];
+}
+bool cui_touch_pressed(cui_ctx *ui, int finger) {
+    if (finger < 0) finger = cui__touch_first(ui);
+    return cui__touch_slot(finger) && ui->tpressed[finger];
+}
+bool cui_touch_released(cui_ctx *ui, int finger) {
+    if (finger < 0) finger = cui__touch_first(ui);
+    return cui__touch_slot(finger) && ui->treleased[finger];
+}
+
+cui_vec2 cui_touch_pos(cui_ctx *ui, int finger) {
+    cui_vec2 v = { -1e6f, -1e6f };
+    if (finger < 0) finger = cui__touch_first(ui);   /* the touch that landed first */
+    if (cui__touch_slot(finger) && (ui->tdown[finger] || ui->treleased[finger])) { v.x = ui->tx[finger]; v.y = ui->ty[finger]; }
+    return v;
+}
+
 static bool cui__key_state(cui_ctx *ui, const cui_input_event *event) {
     bool valid = event->key > 0 && event->key < CUI_KEY_COUNT;
     bool repeat = valid && event->down && ui->kdown[event->key];
@@ -716,8 +789,31 @@ bool cui_wheel_take(cui_ctx *ui, cui_id id, cui_vec2 *delta) {
     ui->scroll_dx = ui->scroll_dy = 0;   /* consumed */
     return true;
 }
-bool cui_wants_keyboard(cui_ctx *ui) { return ui->edit != NULL; }
+bool cui_wants_keyboard(cui_ctx *ui) { return ui->edit != NULL || (ui->in_frame && ui->edit_prev); }
 bool cui_wants_mouse(cui_ctx *ui) { return ui->hot != 0 || ui->active != 0; }
+
+/* In the core, not in a component file: the Win32 backend calls it from WM_NCHITTEST in every
+ * app, also in one that never draws cui_title_bar. */
+cui_title_bar_hit cui_title_bar_hit_test(cui_ctx *ui, float x, float y) {
+    /* between frames the lists hold the last frame; during one (a blocking file dialog keeps
+     * the window's messages coming) they hold the frame before */
+    const cui_hit *hits = ui->in_frame ? ui->prev_hits : ui->hits;
+    int count = ui->in_frame ? ui->prev_hit_count : ui->hit_count;
+    uint64_t last = ui->in_frame ? ui->frame - 1 : ui->frame;
+    const cui__title_bar_list *bar = ui->title_bar.now.frame == last ? &ui->title_bar.now
+                                   : ui->title_bar.before.frame == last ? &ui->title_bar.before : NULL;
+    if (!bar || ui->active) return CUI_TITLE_BAR_NONE;
+    bool on_bar = false;
+    for (int i = 0; i < bar->count && !on_bar; i++)
+        on_bar = cui__rect_contains(cui__prev_rect(ui, bar->bars[i]), x, y);
+    if (!on_bar) return CUI_TITLE_BAR_NONE;
+    for (int i = count - 1; i >= 0; i--) {
+        const cui_hit *h = &hits[i];
+        if (!(h->flags & (CUI_NF_INTERACTIVE | CUI_NF_BLOCKER | CUI_NF_HIT_OPAQUE)) || !cui__rect_contains(h->rect, x, y)) continue;
+        return h->id && h->id == bar->maximize ? CUI_TITLE_BAR_MAXIMIZE : CUI_TITLE_BAR_NONE;
+    }
+    return CUI_TITLE_BAR_CAPTION;
+}
 
 void cui__set_cursor(cui_ctx *ui, cui_cursor c) { ui->cursor = c; }
 void cui_set_cursor(cui_ctx *ui, cui_cursor c) {
@@ -788,7 +884,7 @@ static void cui__compute_hot(cui_ctx *ui) {
 }
 
 /* A popup has its own layer but stays in the Tab scope of its modal. */
-static bool cui__tab_layer_in_modal(cui_ctx *ui, cui_id layer, cui_id modal) {
+bool cui__layer_in_modal(cui_ctx *ui, cui_id layer, cui_id modal) {
     for (int depth = 0; depth <= ui->popup_count; depth++) {
         if (layer == modal) return true;
         cui_popup *popup = cui__popup_get(ui, layer, false);
@@ -806,7 +902,7 @@ static void cui__keyboard_tab(cui_ctx *ui, cui_id tab_owner) {
         for (int i = 0; i < ui->prev_focus_count; i++) {
             const cui__focus_entry *entry = &ui->prev_focus_order[i];
             if (ui->prev_modal.id) {
-                if (!cui__tab_layer_in_modal(ui, entry->layer, ui->prev_modal.id)) continue;
+                if (!cui__layer_in_modal(ui, entry->layer, ui->prev_modal.id)) continue;
             } else if (entry->scope.inactive || entry->scope.id != ui->prev_active_focus_scope) continue;
             if (entry->id == ui->focus) cur = n;
             cand[n++] = i;
@@ -833,7 +929,7 @@ bool cui_component_has_input(cui_ctx *ui, cui_id id) {
     cui_modal_layer modal = ui->in_frame ? ui->prev_modal : ui->modal;
     for (int i = 0; i < count; i++) if (order[i].id == id && order[i].component_input) {
         cui_id layer = order[i].layer;
-        if (modal.id && !cui__tab_layer_in_modal(ui, layer, modal.id)) return false;
+        if (modal.id && !cui__layer_in_modal(ui, layer, modal.id)) return false;
         int z = layer == modal.id ? modal.z : 0;
         for (int p = 0; p < ui->popup_count; p++)
             if (ui->popups[p].id == layer) z = ui->popups[p].z;
@@ -850,6 +946,20 @@ bool cui_key_action_down(cui_ctx *ui, cui_key key) {
     return cui_key_down(ui, key) && !ui->component_input.blocked_keys[key];
 }
 cui_id cui_focused_id(cui_ctx *ui) { return ui->focus; }
+void cui_focus_id(cui_ctx *ui, cui_id id) {
+    if (!ui) return;
+    if (!id) {
+        if (ui->focus) cui_request_redraw(ui);
+        ui->focus = 0;
+        ui->focus_next_request = 0;
+        ui->component_input.focus_request = 0;
+        ui->component_input.focus_owner = 0;
+        return;
+    }
+    if (ui->focus != id) cui_request_redraw(ui);
+    ui->focus_next_request = id;
+    ui->component_input.focus_request = 0;
+}
 void cui_dispatch_input(cui_ctx *ui, const cui_input_event *event, cui_input_route_fn route, void *user) {
     ui->component_input.repeated = false;
     if (event->kind == CUI_INPUT_FOCUS) {
@@ -1181,6 +1291,7 @@ void cui_end_frame(cui_ctx *ui) {
 
     /* clear per frame input */
     for (int i = 0; i < 3; i++) { ui->mpressed[i] = false; ui->mreleased[i] = false; }
+    for (int i = 0; i < CUI_TOUCH_MAX; i++) { ui->tpressed[i] = false; ui->treleased[i] = false; }
     ui->scroll_dx = ui->scroll_dy = 0;
     memset(ui->kpressed, 0, sizeof ui->kpressed);
     ui->wanted_frame = cui_needs_redraw(ui);

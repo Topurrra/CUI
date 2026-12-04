@@ -1239,6 +1239,34 @@ static void gt_init(void) {
     gt_nodes[7].flags |= CUI_TREE_OPEN;
 }
 
+/* The menu of node n: what a file manager offers on a right click. */
+static void gt_menu(cui_ctx *ui, int n) {
+    const char *name = gt_files[n].name;
+    if (gt_folder(n)) {
+        bool open = (gt_nodes[n].flags & CUI_TREE_OPEN) != 0;
+        if (cui_menu_item(ui, open ? "Collapse" : "Expand", .icon = open ? CUI_ICON_FOLDER : CUI_ICON_FOLDER_OPEN)) gt_nodes[n].flags ^= CUI_TREE_OPEN;
+    } else if (cui_menu_item(ui, "Open", .icon = CUI_ICON_EXTERNAL_LINK)) {
+        snprintf(gt_status, sizeof gt_status, "Opened %s.", name);
+    }
+    if (cui_menu_item(ui, "Copy name", .icon = CUI_ICON_COPY)) {
+        cui_set_clipboard_text(ui, name);
+        snprintf(gt_status, sizeof gt_status, "Copied \xe2\x80\x9c%s\xe2\x80\x9d.", name);
+    }
+    if (cui_menu_item(ui, "Info", .icon = CUI_ICON_INFO)) {
+        int kids = 0;
+        for (int k = gt_nodes[n].first_child; k >= 0; k = gt_nodes[k].next_sibling) kids++;
+        if (gt_folder(n)) snprintf(gt_status, sizeof gt_status, "%s: folder, %d item%s.", name, kids, kids == 1 ? "" : "s");
+        else snprintf(gt_status, sizeof gt_status, "%s: %s, %s.", name, gt_files[n].kind, gt_files[n].size);
+    }
+    cui_menu_separator(ui);
+    if (cui_menu_item(ui, "Move to top level", .icon = CUI_ICON_ARROW_UP, .disabled = gt_nodes[n].parent < 0)) {
+        int last = gt_root;
+        while (gt_nodes[last].next_sibling >= 0) last = gt_nodes[last].next_sibling;
+        gt_root = cui_tree_move(gt_nodes, GT_N, gt_root, &n, 1, last, CUI_TREE_DROP_AFTER);
+        snprintf(gt_status, sizeof gt_status, "Moved %s to the top level.", name);
+    }
+}
+
 static void gt_tree(cui_ctx *ui) {
     static bool init;
     if (!init) { gt_init(); init = true; }
@@ -1268,6 +1296,8 @@ static void gt_tree(cui_ctx *ui) {
         if (parent >= 0) snprintf(gt_status, sizeof gt_status, "Moved %s into %s.", what ? what : many, gt_files[parent].name);
         else snprintf(gt_status, sizeof gt_status, "Moved %s to the top level.", what ? what : many);
     }
+    int menu_node = -1;
+    cui_tree_table_menu(ui, "project", &menu_node) gt_menu(ui, menu_node);
     cui_row(ui, .gap = 8, .align = CUI_ALIGN_CENTER, .wrap = true) {
         if (cui_button(ui, "Reset", .icon = CUI_ICON_ROTATE_CCW, .variant = CUI_BUTTON_OUTLINE)) {
             gt_init();
@@ -1293,7 +1323,7 @@ static void page_files(cui_ctx *ui) {
     cui_file_picker(ui, "open", &open_dlg, chosen, sizeof chosen, .list = files_list);
     cui_file_picker(ui, "save", &save_dlg, chosen, sizeof chosen, .list = files_list, .save = true, .name = "untitled.txt");
 
-    section(ui, "Tree table", "Drag rows to move them: before, after or into a folder. Esc cancels; Shift and Ctrl select several.");
+    section(ui, "Tree table", "Drag rows to move them: before, after or into a folder. Esc cancels; Shift and Ctrl select several. Right-click a row, or press Shift+F10, for its menu.");
     gt_tree(ui);
 
     /* a small shell over the same folder */
@@ -1512,7 +1542,7 @@ static void devtools_trace(cui_ctx *ui) {
 }
 
 static void page_devtools(cui_ctx *ui) {
-    section(ui, "Trace viewer", "Wheel zooms, drag pans, Shift+drag measures, a lane's name folds it.");
+    section(ui, "Trace viewer", "Wheel scrolls lanes; wheel on the ruler zooms. Drag pans, Shift+drag measures.");
     devtools_trace(ui);
     section(ui, "Network waterfall", "Hover a bar for its timing; Up and Down move the selection.");
     devtools_waterfall(ui);
@@ -1947,6 +1977,106 @@ static void page_canvas(cui_ctx *ui) {
         cui_canvas_controls(ui, "canvas-zoom", &view, .content = bounds, .toggles = toggles, .toggle_count = 2);
         cui_live_cursors(ui, "canvas-people", people, 3, .view = &view);
         cui_box(ui, .pad = 12) { cui_presence_pill(ui, "canvas-here", people, 3); }
+    }
+
+    section(ui, "Board", "Ideas placed freely and joined by lines. Drag an idea to move it, its edges to resize it; drag the empty canvas to pan, Shift and drag to select several. Pull a line from the handles of an idea onto another, or onto empty space for a new idea; double-click empty space for one too. Click a title or a line's label to edit it (select a line to label it); right-click for a menu, Alt and the arrows walk along the lines, Delete removes the selection.");
+    {
+        enum { IDEAS = 16, LINKS = 32 };
+        typedef struct { cui_rect rect; char title[48]; const char *note; cui_tone tone; bool alive; } idea;
+        static const idea start_ideas[5] = {
+            { { 250, 120, 180, 0 }, "Weekend trip", "Two nights, by train", CUI_TONE_ACCENT, true },
+            { { 20, 24, 170, 0 }, "Where", "Lake or mountains?", CUI_TONE_INFO, true },
+            { { 20, 220, 170, 0 }, "Packing", NULL, CUI_TONE_TEAL, true },
+            { { 500, 24, 170, 0 }, "Budget", "About 400 for two", CUI_TONE_WARNING, true },
+            { { 480, 230, 230, 0 }, "Ask Kate about the cabin", NULL, CUI_TONE_NEUTRAL, true },
+        };
+        static const int start_links[4][3] = { { 1, 0, 1 }, { 2, 0, 2 }, { 3, 0, 3 }, { 4, 3, 4 } };
+        static idea ideas[IDEAS];
+        static int links[LINKS][3], link_n, next_link, idea_n;
+        static char notes[LINKS + 1][32];   /* each line's label, by link id */
+        static bool boots = true, jacket, camera, started;
+        static cui_node_view board_view = { 10, 10, 1 };
+        bool again = cui_button(ui, "Start over", .variant = CUI_BUTTON_OUTLINE, .icon = CUI_ICON_ROTATE_CCW);
+        if (!started || again) {
+            memset(ideas, 0, sizeof ideas);
+            memcpy(ideas, start_ideas, sizeof start_ideas);
+            idea_n = 5;
+            memcpy(links, start_links, sizeof start_links);
+            link_n = 4; next_link = 5;
+            memset(notes, 0, sizeof notes);
+            snprintf(notes[1], sizeof notes[1], "decide first");
+            started = true;
+        }
+        cui_box(ui, .dir = CUI_STACK, .width = CUI_FILL, .height = CUI_PX(360)) {
+            if (cui_board_begin(ui, "board-trip", &board_view, .height = CUI_PX(360))) {
+                int id;   /* deletions first, so a deleted idea is not built in this frame */
+                while (cui_board_item_deleted(ui, &id)) if (id >= 0 && id < IDEAS) ideas[id].alive = false;
+                while (cui_board_link_removed(ui, &id))
+                    for (int k = 0; k < link_n; k++) if (links[k][0] == id) { memcpy(links[k], links[--link_n], sizeof links[k]); break; }
+                for (int i = 0; i < idea_n; i++) {
+                    idea *d = &ideas[i];
+                    if (!d->alive) continue;
+                    cui_board_item(ui, i, &d->rect, .tone = d->tone, .radius = i == 4 ? -1.0f : 0.0f) {
+                        cui_inline_edit(ui, "##title", d->title, sizeof d->title, .width = CUI_FILL);
+                        if (d->note) cui_text(ui, d->note, .size = 12, .color = CUI_COLOR_TEXT_SECONDARY);
+                        if (i == 2) {
+                            cui_checkbox(ui, "Hiking boots", &boots);
+                            cui_checkbox(ui, "Rain jacket", &jacket);
+                            cui_checkbox(ui, "Camera", &camera);
+                        }
+                    }
+                }
+                for (int k = 0; k < link_n; k++)
+                    cui_board_link(ui, links[k][0], links[k][1], links[k][2], .tone = ideas[links[k][2]].tone, .end_cap = CUI_BOARD_CAP_ARROW,
+                                   .dash = links[k][0] == 4 ? CUI_BOARD_DASHED : CUI_BOARD_SOLID, .label_edit = notes[links[k][0]], .label_cap = sizeof notes[0]);
+                int from, to;
+                float x, y;
+                while (cui_board_link_created(ui, &from, &to))
+                    if (link_n < LINKS && next_link <= LINKS) { links[link_n][0] = next_link++; links[link_n][1] = from; links[link_n][2] = to; link_n++; }
+                /* a line dropped on empty space, or a double click there: a new idea, joined to where the line came from */
+                bool dropped;
+                while ((dropped = cui_board_link_dropped(ui, &from, &x, &y)) || cui_board_activated(ui, &id, &x, &y)) {
+                    if (!dropped && id >= 0) continue;   /* a double click on an idea: nothing to open here */
+                    if (idea_n >= IDEAS) continue;
+                    idea *d = &ideas[idea_n];
+                    memset(d, 0, sizeof *d);
+                    d->rect = (cui_rect){ x - 80, y - 20, 160, 0 };
+                    snprintf(d->title, sizeof d->title, "New idea");
+                    d->tone = dropped ? ideas[from].tone : CUI_TONE_NEUTRAL;
+                    d->alive = true;
+                    if (dropped && link_n < LINKS && next_link <= LINKS) { links[link_n][0] = next_link++; links[link_n][1] = from; links[link_n][2] = idea_n; link_n++; }
+                    idea_n++;
+                }
+                cui_board_end(ui);
+            }
+            cui_board_target t;
+            cui_board_menu(ui, "board-trip", &t) {
+                if (t.item >= 0 && cui_menu_item(ui, "Delete idea", .icon = CUI_ICON_TRASH_2)) {
+                    ideas[t.item].alive = false;
+                    for (int k = link_n - 1; k >= 0; k--) if (links[k][1] == t.item || links[k][2] == t.item) memcpy(links[k], links[--link_n], sizeof links[k]);
+                }
+                if (t.link >= 0 && cui_menu_item(ui, "Delete line", .icon = CUI_ICON_TRASH_2))
+                    for (int k = 0; k < link_n; k++) if (links[k][0] == t.link) { memcpy(links[k], links[--link_n], sizeof links[k]); break; }
+                if (t.item < 0 && t.link < 0 && cui_menu_item(ui, "New idea here", .icon = CUI_ICON_PLUS) && idea_n < IDEAS) {
+                    idea *d = &ideas[idea_n++];
+                    memset(d, 0, sizeof *d);
+                    d->rect = (cui_rect){ t.x - 80, t.y - 20, 160, 0 };
+                    snprintf(d->title, sizeof d->title, "New idea");
+                    d->alive = true;
+                }
+            }
+            /* fit frames the ideas where they are now; one whose height follows its content counts about 90 tall */
+            float fx0 = 1e9f, fy0 = 1e9f, fx1 = -1e9f, fy1 = -1e9f;
+            for (int i = 0; i < idea_n; i++) {
+                if (!ideas[i].alive) continue;
+                cui_rect r = ideas[i].rect;
+                fx0 = fminf(fx0, r.x); fy0 = fminf(fy0, r.y);
+                fx1 = fmaxf(fx1, r.x + r.w); fy1 = fmaxf(fy1, r.y + (r.h > 0 ? r.h : 90));
+            }
+            cui_rect fit = { 0, 0, 0, 0 };
+            if (fx1 > fx0) fit = (cui_rect){ fx0, fy0, fx1 - fx0, fy1 - fy0 };
+            cui_canvas_controls(ui, "board-trip-zoom", &board_view, .content = fit);
+        }
     }
 
     section(ui, "Result card and selection bar", "A picture with its status and caption, and its actions in a floating toolbar. Tick files and a bar slides up; Esc clears.");

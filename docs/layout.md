@@ -82,13 +82,15 @@ Component coverage:
   Arabic text correctly; give it an explicit direction to change it.
 - Sliders and range sliders fill from the right, follow the pointer from the right
   and swap the arrow keys; radio cards swap the arrow keys too.
-- Does not mirror yet: filled text fields (typed text and the caret stay left to
-  right), and other custom-drawn components such as charts, gauges, the mixer
+- Does not mirror yet: text areas and Latin-only text in text fields (they stay left
+  to right), and other custom-drawn components such as charts, gauges, the mixer
   controls and the node editor. They draw the same in both directions.
 
-Editing, cursor navigation and IME are unchanged. With `CUI_TEXT_SHAPING=ON`,
-`cui_input_use_bidi` draws a single-line field's (or each text area line's) right-to-left text in reading order,
-with the caret and selection following the glyphs ([integration](integration.md#optional-arabic-script-text-shaping)).
+Editing, cursor navigation and IME are unchanged, except that with
+`CUI_TEXT_SHAPING=ON` a single-line text field edits right-to-left and mixed text by
+reading order, or, when the app calls `cui_input_use_bidi`, draws a single-line field's (or each text area line's)
+right-to-left text in reading order with the caret and selection following the glyphs
+(see [integration](integration.md#optional-arabic-script-text-shaping)).
 
 With `CUI_TEXT_SHAPING=ON`, the resolved container direction sets the paragraph
 base, including English-first mixed text in a forced RTL container. Direct drawing
@@ -241,6 +243,27 @@ cui_scroll(ui, .id = "messages", .gap = 8) {
 ```
 
 A scroll area fills the remaining height of its parent by default, scrolls smoothly with the wheel or trackpad, and shows a thin scrollbar while scrolling or when hovered near the edge. The thumb can be dragged. Set `.horizontal = true` to scroll both ways. A vertical-only area leaves horizontal wheel input available to its children. Jump with `cui_scroll_to(ui, "messages", 0)`.
+
+For keyboard selection in a list whose rows differ in height, `cui_scroll_reveal(ui, "messages", row)` keeps the selected row in view with the least movement. It compares the row's and the area's rectangles from the latest layout: when the row is wholly in view nothing moves, otherwise the list scrolls just enough to show the edge that was cut off, and a row taller than the area gets its top at the top. Before the first layout, when neither rectangle is known yet, it does nothing. Call it on the frame the selection changes, inside or before the area, from the id scope the area was named in (as with `cui_scroll_to`):
+
+```c
+static int sel;
+bool moved = false;
+if (cui_key_pressed(ui, CUI_KEY_DOWN) && sel < count - 1) { sel++; moved = true; }
+if (cui_key_pressed(ui, CUI_KEY_UP) && sel > 0) { sel--; moved = true; }
+cui_scroll(ui, .id = "messages", .gap = 8) {
+    for (int i = 0; i < count; i++) {
+        cui_push_id_int(ui, i);
+        cui_id row = cui_box_begin(ui, &(cui_box){ .id = "row", .width = CUI_FILL });
+        message_row(ui, i, i == sel);   /* any height: wrapped text, a heading */
+        cui_box_end(ui);
+        cui_pop_id(ui);
+        if (moved && i == sel) cui_scroll_reveal(ui, "messages", row);
+    }
+}
+```
+
+A table's rows have no id of yours: there `cui_table_reveal_row(ui, sel)` does the same between the table's begin and end (see [Table](components.md#table)).
 
 Over a wheel picker or ruler, vertical wheel input changes its value while it has room to move in that direction. At its limit the surrounding scroll area can receive the wheel.
 

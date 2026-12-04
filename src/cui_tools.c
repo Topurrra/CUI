@@ -1098,8 +1098,7 @@ static void cui__lvf_build_rows(cui__lvf *f, cui__logv_common *c, int first, int
         const char *src = NULL;
         const cui_log_line *l = cui__log_at(b, seq, &tmp, &src);
         if (!l) continue;
-        cui__logv_row *p = cui__frame_alloc(ui, sizeof *p);
-        memset(p, 0, sizeof *p);
+        cui__logv_row *p = cui__frame_alloc(ui, sizeof *p);   /* zeroed by the arena */
         p->c = c;
         int len = cui__utf8_cut(src, (int)l->len, CUI__LOG_DRAW_MAX);
         p->text = cui__frame_strdup(ui, src, len);

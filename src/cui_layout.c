@@ -293,10 +293,15 @@ static void cui__measure_w(cui_ctx *ui, int i) {
     if (n->flags & CUI_NF_TEXT) {
 #ifdef CUI_TEXT_SHAPING
         ui->text_direction = n->rtl ? CUI_DIRECTION_RTL : CUI_DIRECTION_LTR;
+        if (cui__text_needs_shaping(ui, n->text, n->text_len)) {
+            cui__text_intrinsics(ui, n->font, n->font_size, n->text, n->text_len, (n->flags & CUI_NF_TABULAR) != 0, &pref, &minc);
+        } else
 #endif
-        pref = cui__text_width(ui, n->font, n->font_size, n->text, n->text_len, (n->flags & CUI_NF_TABULAR) != 0);
-        if (n->flags & CUI_NF_WRAP) minc = cui__text_min_width(ui, n->font, n->font_size, n->text, n->text_len);
-        else minc = CUI_MIN(pref, n->font_size * 2.5f);   /* single lines can shrink and show an ellipsis */
+        {
+            pref = cui__text_width(ui, n->font, n->font_size, n->text, n->text_len, (n->flags & CUI_NF_TABULAR) != 0);
+            if (n->flags & CUI_NF_WRAP) minc = cui__text_min_width(ui, n->font, n->font_size, n->text, n->text_len);
+        }
+        if (!(n->flags & CUI_NF_WRAP)) minc = CUI_MIN(pref, n->font_size * 2.5f);   /* single lines can shrink and show an ellipsis */
 #ifdef CUI_TEXT_SHAPING
         ui->text_direction = 0;
 #endif
@@ -673,6 +678,9 @@ static void cui__record_rect(cui_ctx *ui, cui_node *n) {
     cui_state_entry *e = cui__state_entry(ui, n->id);
     e->rect = n->rect;
     e->has_rect = true;
+#ifdef CUI_TEXT_SHAPING
+    e->rtl = n->rtl;
+#endif
 }
 
 
@@ -857,6 +865,7 @@ static void cui__place(cui_ctx *ui, int i) {
         ss->content_h = n->content_h;
         ss->view_w = n->rect.w;
         ss->view_h = n->rect.h;
+        ss->laid_y = ss->y;
     }
     if (n->flags & (CUI_NF_SCROLL_X | CUI_NF_SCROLL_Y)) cui__scroll_resolve(ui, n);
     for (int c = n->first; c >= 0; c = ui->nodes[c].next) cui__place(ui, c);
@@ -1141,6 +1150,18 @@ cui_vec2 cui__wheel_point(cui_ctx *ui, cui_id id) {
     const cui_xform *wx = cui_state(ui, id ^ CUI__WHEEL_XFORM, sizeof *wx);
     if (!(wx->scale > 0)) return p;   /* not painted yet: no transform known */
     return (cui_vec2){ (p.x - wx->ox) / wx->scale, (p.y - wx->oy) / wx->scale };
+}
+
+/** Choose one camera action even when a trackpad reports both wheel axes. */
+cui__chart_action cui__chart_wheel(cui_ctx *ui, bool rows) {
+    if (ui->scroll_dy != 0 && (ui->mods & (CUI_MOD_CTRL | CUI_MOD_PRIMARY))) return CUI__CHART_ZOOM;
+    if ((ui->mods & CUI_MOD_SHIFT) || (ui->scroll_dx != 0 && fabsf(ui->scroll_dx) >= fabsf(ui->scroll_dy))) return CUI__CHART_PAN;
+    return rows ? CUI__CHART_ROWS : CUI__CHART_ZOOM;
+}
+
+/** Backends can report Shift+wheel in either axis. Use the larger motion, not incidental drift. */
+float cui__chart_pan_delta(cui_ctx *ui) {
+    return fabsf(ui->scroll_dx) >= fabsf(ui->scroll_dy) ? ui->scroll_dx : ui->scroll_dy;
 }
 
 void cui_wheel_region(cui_ctx *ui, cui_id id, cui_rect rect) {

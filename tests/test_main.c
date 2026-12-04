@@ -799,6 +799,103 @@ static void test_disabled_password_reveal(void) {
     cui_destroy(ui);
 }
 
+typedef struct { char text[96]; bool password; cui_id id; } password_area_ctx;
+
+/** Draw a password text area, narrow enough that its text takes several lines. */
+static void build_password_area(cui_ctx *ui, void *user) {
+    password_area_ctx *p = user;
+    cui_textarea(ui, "Secret", p->text, sizeof p->text, .password = p->password);
+    p->id = cui_last_id(ui);
+}
+
+/** Hash the pixels of a text area holding the given text after it settles. */
+static uint64_t password_area_pixels(const char *text, bool password) {
+    cui_ctx *ui = new_ctx();
+    cui_set_viewport(ui, 320, 100, 1);
+    password_area_ctx p;
+    memset(&p, 0, sizeof p);
+    snprintf(p.text, sizeof p.text, "%s", text);
+    p.password = password;
+    run(ui, build_password_area, &p, 3);
+    enum { width = 320, height = 100, stride = width * 4 };
+    static unsigned char pixels[height * stride];
+    cui_sw_render(g_sw, cui_get_draw_data(ui), pixels, width, height, stride, CUI_SW_RGBA);
+    uint64_t hash = 0;
+    for (int y = 0; y < height; y++)   /* the text, left of the reveal button */
+        for (int x = 0; x < width - 60; x++)
+            for (int channel = 0; channel < 3; channel++) hash = hash * 31 + pixels[y * stride + 4 * x + channel];
+    cui_destroy(ui);
+    return hash;
+}
+
+/** A masked text area paints the same bullets and lines for any text of that length. */
+static void test_password_text_area(void) {
+    printf("password text area: masks text and hides where words break\n");
+    const char *a = "short words here and there, then a long run of letters";
+    const char *b = "averyveryverylongwordthatwrapsfirst and then short one";
+    CHECK(strlen(a) == strlen(b));
+    CHECK(password_area_pixels(a, false) != password_area_pixels(b, false));
+    CHECK(password_area_pixels(a, true) == password_area_pixels(b, true));
+
+    /* Up keeps the caret's column in bullets, as it does in plain text. */
+    cui_ctx *ui = new_ctx();
+    password_area_ctx p = { "ab\ncd", true, 0 };
+    run(ui, build_password_area, &p, 2);
+    cui_rect r = rect_of(ui, p.id);
+    click_at(ui, build_password_area, &p, r.x + r.w - 70, r.y + r.h - 8);
+    key(ui, build_password_area, &p, CUI_KEY_UP, 0);
+    type(ui, build_password_area, &p, "X");
+    if (strcmp(p.text, "abX\ncd") != 0) printf("  Text after Up: %s\n", p.text);
+    CHECK(strcmp(p.text, "abX\ncd") == 0);
+    cui_destroy(ui);
+
+    /* End stays on a line that breaks inside a word: Home then returns to the first line. */
+    ui = new_ctx();
+    cui_set_viewport(ui, 320, 100, 1);
+    memset(&p, 0, sizeof p);
+    p.password = true;
+    memset(p.text, 'a', 80);
+    run(ui, build_password_area, &p, 2);
+    r = rect_of(ui, p.id);
+    click_at(ui, build_password_area, &p, r.x + 14, r.y + 14);
+    key(ui, build_password_area, &p, CUI_KEY_END, 0);
+    key(ui, build_password_area, &p, CUI_KEY_HOME, 0);
+    type(ui, build_password_area, &p, "X");
+    const char *x = strchr(p.text, 'X');
+    if (x != p.text) printf("  X after End and Home at index %d\n", x ? (int)(x - p.text) : -1);
+    CHECK(x == p.text);
+    cui_destroy(ui);
+}
+
+typedef struct { char text[512]; cui_id id; } long_password_ctx;
+
+/** Draw a single-line password field for text longer than one measuring buffer. */
+static void build_long_password(cui_ctx *ui, void *user) {
+    long_password_ctx *p = user;
+    cui_input(ui, "Password", p->text, sizeof p->text, .password = true);
+    p->id = cui_last_id(ui);
+}
+
+/** Masked positions keep growing past 341 bullets, so a click at the end lands at the end. */
+static void test_long_password_positions(void) {
+    printf("password field: positions past 341 bullets\n");
+    cui_ctx *ui = new_ctx();
+    long_password_ctx p;
+    memset(&p, 0, sizeof p);
+    memset(p.text, 'a', 400);
+    run(ui, build_long_password, &p, 2);
+    cui_rect r = rect_of(ui, p.id);
+    click_at(ui, build_long_password, &p, r.x + 14, r.y + r.h / 2);
+    key(ui, build_long_password, &p, CUI_KEY_END, 0);
+    click_at(ui, build_long_password, &p, r.x + r.w - 50, r.y + r.h / 2);
+    type(ui, build_long_password, &p, "X");
+    const char *x = strchr(p.text, 'X');
+    int at = x ? (int)(x - p.text) : -1;
+    if (at <= 380) printf("  X inserted at index %d\n", at);
+    CHECK(at > 380);
+    cui_destroy(ui);
+}
+
 static void test_text_input(void) {
     printf("text input: typing, editing, selection, clipboard, undo\n");
     cui_ctx *ui = new_ctx();
@@ -1567,6 +1664,113 @@ static void test_nested_textarea_mixed_wheel(void) {
     run(ui, build_nested_textarea, &a, 1);
     CHECK(rect_of(ui, a.id).x < before_shift.x);
     CHECK_NEAR(rect_of(ui, a.id).y, before_shift.y, 0.01);
+    cui_destroy(ui);
+}
+
+/* rows of different heights in a 200 point list; row 9 is taller than the list */
+typedef struct { cui_id row[12], stray; int reveal; bool before; } reveal_ctx;
+static float reveal_row_h(int i) { return i == 9 ? 260.0f : 30.0f + (float)(i % 3) * 12.0f; }
+static void build_reveal(cui_ctx *ui, void *u) {
+    reveal_ctx *c = u;
+    if (c->before && c->reveal >= 0) cui_scroll_reveal(ui, "list", c->row[c->reveal]);
+    cui_scroll(ui, .id = "list", .width = CUI_PX(300), .height = CUI_PX(200), .gap = 4) {
+        for (int i = 0; i < 12; i++) {
+            cui_push_id_int(ui, i);
+            c->row[i] = cui_box_begin(ui, &(cui_box){ .id = "row", .width = CUI_FILL, .height = CUI_PX(reveal_row_h(i)) });
+            cui_box_end(ui);
+            cui_pop_id(ui);
+            if (!c->before && i == c->reveal) cui_scroll_reveal(ui, "list", c->row[i]);
+        }
+    }
+    if (c->stray) cui_scroll_reveal(ui, "list", c->stray);   /* an id with no rectangle */
+}
+/* reveals row i (once), lets the list settle and returns how far it moved */
+static float reveal_step(cui_ctx *ui, reveal_ctx *c, int i, int frames) {
+    float y0 = rect_of(ui, c->row[0]).y;
+    c->reveal = i;
+    run(ui, build_reveal, c, 1);
+    c->reveal = -1;
+    run(ui, build_reveal, c, frames);
+    return y0 - rect_of(ui, c->row[0]).y;
+}
+
+/** cui_scroll_reveal moves a list the least that shows a row, and only when it must. */
+static void test_scroll_reveal(void) {
+    printf("scroll: reveal a row with the least movement\n");
+    cui_ctx *ui = new_ctx();
+    reveal_ctx c;
+    memset(&c, 0, sizeof c);
+    c.reveal = -1;
+    cui_id list = cui_make_id(ui, "list");
+    /* before the first layout no rectangle is known: nothing moves, nothing breaks */
+    c.reveal = 5;
+    run(ui, build_reveal, &c, 1);
+    c.reveal = -1;
+    run(ui, build_reveal, &c, 2);
+    cui_rect v = rect_of(ui, list);
+    CHECK_NEAR(rect_of(ui, c.row[0]).y, v.y, 0.01);
+
+    /* wholly visible: no movement */
+    CHECK(rect_of(ui, c.row[3]).y + rect_of(ui, c.row[3]).h <= v.y + v.h);
+    CHECK_NEAR(reveal_step(ui, &c, 3, 2), 0, 0.01);
+    CHECK_NEAR(reveal_step(ui, &c, 0, 2), 0, 0.01);
+
+    /* below: just enough to show its bottom edge */
+    cui_rect r = rect_of(ui, c.row[6]);
+    CHECK(r.y + r.h > v.y + v.h);
+    CHECK_NEAR(reveal_step(ui, &c, 6, 2), r.y + r.h - (v.y + v.h), 0.01);
+    r = rect_of(ui, c.row[6]);
+    CHECK_NEAR(r.y + r.h, v.y + v.h, 0.01);
+    CHECK_NEAR(reveal_step(ui, &c, 6, 2), 0, 0.01);   /* now in view: stays */
+    CHECK_NEAR(reveal_step(ui, &c, 5, 2), 0, 0.01);   /* above it, still in view */
+
+    /* above: to its top edge */
+    r = rect_of(ui, c.row[1]);
+    CHECK(r.y < v.y);
+    CHECK_NEAR(reveal_step(ui, &c, 1, 2), r.y - v.y, 0.01);
+    CHECK_NEAR(rect_of(ui, c.row[1]).y, v.y, 0.01);
+
+    /* taller than the list: its top at the top, from below and with its top in view */
+    CHECK(rect_of(ui, c.row[9]).y > v.y + v.h);
+    reveal_step(ui, &c, 9, 2);
+    CHECK_NEAR(rect_of(ui, c.row[9]).y, v.y, 0.01);
+    CHECK_NEAR(reveal_step(ui, &c, 9, 2), 0, 0.01);
+    cui_scroll_to(ui, "list", 0);
+    run(ui, build_reveal, &c, 2);
+    cui_scroll_to(ui, "list", rect_of(ui, c.row[9]).y - v.y - 100);
+    run(ui, build_reveal, &c, 2);   /* row 9's top halfway down, its bottom far below */
+    r = rect_of(ui, c.row[9]);
+    CHECK(r.y > v.y && r.y < v.y + v.h);
+    CHECK_NEAR(reveal_step(ui, &c, 9, 2), r.y - v.y, 0.01);
+    CHECK_NEAR(rect_of(ui, c.row[9]).y, v.y, 0.01);
+
+    /* called before the area is built, as when keys are handled first: the same */
+    c.before = true;
+    r = rect_of(ui, c.row[2]);
+    CHECK_NEAR(reveal_step(ui, &c, 2, 2), r.y - v.y, 0.01);
+    c.before = false;
+
+    /* an id that was never laid out: nothing moves */
+    c.stray = cui_make_id(ui, "nowhere");
+    float y0 = rect_of(ui, c.row[0]).y;
+    run(ui, build_reveal, &c, 3);
+    CHECK_NEAR(rect_of(ui, c.row[0]).y, y0, 0.01);
+    c.stray = 0;
+    cui_destroy(ui);
+
+    /* with motion on, a second reveal while the list is still moving does not overshoot */
+    ui = new_ctx();
+    cui_set_reduced_motion(ui, false);
+    memset(&c, 0, sizeof c);
+    c.reveal = -1;
+    run(ui, build_reveal, &c, 3);
+    c.reveal = 6;
+    run(ui, build_reveal, &c, 1);
+    c.reveal = -1;
+    run(ui, build_reveal, &c, 2);    /* partway there */
+    reveal_step(ui, &c, 7, 120);
+    r = rect_of(ui, c.row[7]);
+    CHECK_NEAR(r.y + r.h, v.y + v.h, 0.6);   /* settled offsets round to whole pixels */
     cui_destroy(ui);
 }
 
@@ -2834,6 +3038,53 @@ static void test_palette_close(void) {
     cui_destroy(ui);
 }
 
+typedef struct { bool open; int selected; char query[1100]; char after[1100]; char trace[1100 + 5]; } palette_query_case;   /* trace: "Open " and the query */
+
+/** Read the query first, then offer a command built from it, as an app adding "Open <query>" does. */
+static void build_palette_query(cui_ctx *ui, void *user) {
+    palette_query_case *c = user;
+    snprintf(c->query, sizeof c->query, "%s", cui_command_palette_query(ui));
+    snprintf(c->trace, sizeof c->trace, "Open %s", c->query);
+    cui_command cmds[2] = { { .title = c->trace }, { .title = "Settings" } };
+    int n = c->query[0] ? 2 : 1;
+    int k = cui_command_palette(ui, &c->open, c->query[0] ? cmds : cmds + 1, n);
+    if (k >= 0) c->selected = c->query[0] ? k : k + 1;
+    snprintf(c->after, sizeof c->after, "%s", cui_command_palette_query(ui));
+}
+
+/** The query reads back in full, longer than the old 128 bytes, is empty once closed, even in the
+ *  frame that closed it, and a palette reopened right away starts empty. */
+static void test_palette_query(void) {
+    printf("command palette: the query reads back, and a command made from it is chosen\n");
+    cui_ctx *ui = new_ctx();
+    palette_query_case c = { .selected = -1 };
+    run(ui, build_palette_query, &c, 2);
+    CHECK(strcmp(c.query, "") == 0);
+    c.open = true;
+    run(ui, build_palette_query, &c, 3);
+    CHECK(strcmp(c.query, "") == 0);
+    char url[301];
+    memset(url, 'a', 300); url[300] = 0;
+    memcpy(url, "https://", 8);
+    for (int k = 0; k < 3; k++) {   /* a frame's text input holds 255 bytes, so type it in three parts */
+        char part[101];
+        memcpy(part, url + k * 100, 100); part[100] = 0;
+        type(ui, build_palette_query, &c, part);
+    }
+    run(ui, build_palette_query, &c, 1);
+    CHECK(strlen(c.query) == 300 && strcmp(c.query, url) == 0);
+    key(ui, build_palette_query, &c, CUI_KEY_ENTER, 0);
+    CHECK(c.selected == 0 && !c.open);
+    CHECK(strcmp(c.after, "") == 0);   /* read after the call that closed it */
+    c.open = true;
+    run(ui, build_palette_query, &c, 1);
+    CHECK(strcmp(c.query, "") == 0 && strcmp(c.after, "") == 0);   /* reopened at once: no old text */
+    c.open = false;
+    run(ui, build_palette_query, &c, 60);
+    CHECK(strcmp(c.query, "") == 0);
+    cui_destroy(ui);
+}
+
 static void test_disclosure(void) {
     printf("disclosure: hover card, confirm popover, expandables, toc, banner, checklist\n");
     cui_ctx *ui = new_ctx();
@@ -3016,6 +3267,98 @@ static void test_json_tokens(void) {
     cui_destroy(ui);
 }
 
+/** A JSON array of `items` zeros: items + 1 values counting the array, in a malloc'd string. */
+static char *json_zeros(int items) {
+    char *s = malloc((size_t)items * 2 + 3), *w = s;
+    *w++ = '[';
+    for (int k = 0; k < items; k++) { if (k) *w++ = ','; *w++ = '0'; }
+    *w++ = ']'; *w = 0;
+    return s;
+}
+
+/** The node cap: 4096 values by default, and max_nodes raises it. */
+static void test_json_max_nodes(void) {
+    printf("JSON viewer: the node cap and max_nodes\n");
+    cui_ctx *ui = new_ctx();
+    char *at_cap = json_zeros(4095), *over = json_zeros(4096);
+    bool ok_at_cap, ok_over, ok_raised, ok_low;
+    cui_begin_frame(ui, 1.0f / 60.0f);
+    ok_at_cap = cui_json_view(ui, "at cap", at_cap);
+    ok_over = cui_json_view(ui, "over", over);
+    ok_raised = cui_json_view(ui, "raised", over, .max_nodes = 5000);
+    ok_low = cui_json_view(ui, "low", "[1, 2, 3]", .max_nodes = 3);
+    cui_end_frame(ui);
+    CHECK(ok_at_cap);              /* 4096 values: the default cap */
+    CHECK(!ok_over);               /* 4097: too large by default */
+    CHECK(ok_raised);              /* the same document with max_nodes = 5000 */
+    CHECK(!ok_low);                /* 4 values over a cap of 3 */
+    free(at_cap); free(over);
+    /* folding reaches values past the old 4096: "x" is value ~4204, after 4200 zeros kept
+     * out of sight in a folded array. At expand_depth 1 it is folded like the same document
+     * without the zeros, so both views show the same 4 rows */
+    char *zeros = json_zeros(4200), *deep = malloc(strlen(zeros) + 64);
+    sprintf(deep, "{\"big\":{\"a\":{\"b\":%s}},\"x\":{\"y\":1}}", zeros);
+    cui_id big = cui_make_id(ui, "deep"), small = cui_make_id(ui, "shallow");
+    for (int f = 0; f < 2; f++) {
+        cui_begin_frame(ui, 1.0f / 60.0f);
+        CHECK(cui_json_view(ui, "deep", deep, .max_nodes = 5000, .expand_depth = 1));
+        CHECK(cui_json_view(ui, "shallow", "{\"big\":{\"a\":{\"b\":[0]}},\"x\":{\"y\":1}}", .expand_depth = 1));
+        cui_end_frame(ui);
+    }
+    float diff = rect_of(ui, big).h - rect_of(ui, small).h;
+    if (fabsf(diff) > 0.5f) printf("  deep minus shallow height: %g\n", diff);
+    CHECK(fabsf(diff) <= 0.5f);
+    free(zeros); free(deep);
+    cui_destroy(ui);
+}
+
+typedef struct { const char *json; char before[256], path[256], value[256]; bool has, ok; } json_sel_case;
+
+/** Read the selection before and after the view, as an app's toolbar and its pane would. */
+static void build_json_sel(cui_ctx *ui, void *user) {
+    json_sel_case *c = user;
+    const char *b = cui_json_view_selected_path(ui, "jsel");
+    snprintf(c->before, sizeof c->before, "%s", b ? b : "(none)");
+    c->ok = cui_json_view(ui, "jsel", c->json, .expand_depth = 9);
+    const char *p = cui_json_view_selected_path(ui, "jsel"), *v = cui_json_view_selected_value(ui, "jsel");
+    c->has = p && v;
+    snprintf(c->path, sizeof c->path, "%s", p ? p : "(none)");
+    snprintf(c->value, sizeof c->value, "%s", v ? v : "(none)");
+}
+
+/** Click row k of the view (rows are 24 points, inside 1 point of border and 8 of padding). */
+static void json_click_row(cui_ctx *ui, json_sel_case *c, int k) {
+    cui_rect r = rect_of(ui, cui_make_id(ui, "jsel"));
+    click_at(ui, build_json_sel, c, r.x + 60, r.y + 9 + 24.0f * (float)k + 12);
+}
+
+/** A click selects a row; the path and value read back, escapes decoded, containers as JSON. */
+static void test_json_selection(void) {
+    printf("JSON viewer: a click selects a node, and its path and value read back\n");
+    cui_ctx *ui = new_ctx();
+    json_sel_case c = { .json = "{\"items\": [{\"name\": \"a\\/b \\u00e9\"}, 2], \"two words\": true, \"obj\": {\"k\": null}}" };
+    run(ui, build_json_sel, &c, 2);
+    CHECK(c.ok && !c.has && !strcmp(c.path, "(none)"));
+    /* rows: 0 {  1 "items": [  2 {  3 "name"  4 }  5 2  6 ]  7 "two words"  8 "obj": {  9 "k"  10 }  11 } */
+    json_click_row(ui, &c, 3);
+    CHECK(c.has && !strcmp(c.path, "items[0].name") && !strcmp(c.value, "a/b \xc3\xa9"));
+    if (strcmp(c.path, "items[0].name")) printf("  row 3 path: %s\n", c.path);
+    json_click_row(ui, &c, 5);
+    CHECK(!strcmp(c.path, "items[1]") && !strcmp(c.value, "2"));
+    json_click_row(ui, &c, 7);
+    CHECK(!strcmp(c.path, "[\"two words\"]") && !strcmp(c.value, "true"));
+    run(ui, build_json_sel, &c, 1);
+    CHECK(!strcmp(c.before, "[\"two words\"]"));   /* read before the view: the last frame's */
+    json_click_row(ui, &c, 8);
+    CHECK(!strcmp(c.path, "obj") && !strcmp(c.value, "{\"k\": null}"));   /* an object: its JSON, and it folds */
+    json_click_row(ui, &c, 0);   /* the root last: selecting it also folds the whole tree */
+    CHECK(!strcmp(c.path, "") && !strcmp(c.value, c.json));   /* the root: the whole document */
+    c.json = "{\"items\": [";
+    run(ui, build_json_sel, &c, 1);
+    CHECK(!c.ok && !c.has);   /* invalid JSON: nothing to select in */
+    cui_destroy(ui);
+}
+
 typedef struct { int count, first, last; } grid_range_case;
 
 /** Build only the rows in the returned range for the current grid size. */
@@ -3105,6 +3448,225 @@ static void test_table_focus(void) {
     cui_sw_render(g_sw, cui_get_draw_data(ui), pixels, width, height, stride, CUI_SW_RGBA);
     CHECK(!focus_strip_changed(initial, pixels, stride, height, header_top));
     CHECK(focus_strip_changed(initial, pixels, stride, height, row_top));
+    cui_destroy(ui);
+}
+
+/* 30 rows in a table whose body scrolls; each first cell holds a box named after its row */
+typedef struct { int reveal; bool early, scrolls, stray; } table_reveal_case;
+static void build_table_reveal(cui_ctx *ui, void *user) {
+    table_reveal_case *c = user;
+    const cui_table_column cols[] = { { "Name", CUI_PX(160), CUI_TEXT_LEFT, false },
+                                      { "Note", CUI_FILL, CUI_TEXT_LEFT, false } };
+    cui_column(ui, .pad = 10) {
+        cui_table(ui, "tbl", cols, 2, .height = c->scrolls ? CUI_PX(240) : (cui_size){ 0 }, .compact = true) {
+            if (c->early && c->reveal >= 0) cui_table_reveal_row(ui, c->reveal);
+            for (int i = 0; i < 30; i++) {
+                cui_table_row(ui, false);
+                cui_table_cell(ui);
+                cui_push_id_int(ui, i);
+                cui_box_begin(ui, &(cui_box){ .id = "cell", .width = CUI_PX(40), .height = CUI_PX(20) });
+                cui_box_end(ui);
+                cui_pop_id(ui);
+                cui_table_cell_text(ui, "note");
+            }
+            if (!c->early && c->reveal >= 0) cui_table_reveal_row(ui, c->reveal);
+        }
+    }
+    if (c->stray) cui_table_reveal_row(ui, 3);   /* outside any table */
+}
+static cui_rect table_reveal_cell(cui_ctx *ui, int i) {
+    cui_push_id(ui, "tbl");
+    cui_push_id_int(ui, i);
+    cui_rect r = cui_get_rect(ui, cui_make_id(ui, "cell"));
+    cui_pop_id(ui);
+    cui_pop_id(ui);
+    return r;
+}
+static cui_rect table_reveal_body(cui_ctx *ui) {
+    cui_push_id(ui, "tbl");
+    cui_rect r = cui_get_rect(ui, cui_make_id(ui, "#body"));
+    cui_pop_id(ui);
+    return r;
+}
+static bool table_reveal_shown(cui_rect cell, cui_rect body) {
+    return cell.y >= body.y - 0.01f && cell.y + cell.h <= body.y + body.h + 0.01f;
+}
+/* reveals row i on one frame, lets the table settle and returns how far the rows moved up */
+static float table_reveal_step(cui_ctx *ui, table_reveal_case *c, int i) {
+    float y0 = table_reveal_cell(ui, 0).y;
+    c->reveal = i;
+    run(ui, build_table_reveal, c, 1);
+    c->reveal = -1;
+    run(ui, build_table_reveal, c, 2);
+    return y0 - table_reveal_cell(ui, 0).y;
+}
+
+/** cui_table_reveal_row scrolls a table's body the least that shows a row, by its order. */
+static void test_table_reveal_row(void) {
+    printf("table: reveal a row of a scrolling table\n");
+    cui_ctx *ui = new_ctx();
+    table_reveal_case c = { .reveal = -1, .scrolls = true };
+    /* before the first layout nothing is known: nothing moves */
+    c.reveal = 20;
+    run(ui, build_table_reveal, &c, 1);
+    c.reveal = -1;
+    run(ui, build_table_reveal, &c, 2);
+    cui_rect body = table_reveal_body(ui);
+    CHECK(body.h > 150 && body.h < 240);
+    float pitch = table_reveal_cell(ui, 1).y - table_reveal_cell(ui, 0).y;
+    CHECK(pitch >= 36);
+    CHECK(table_reveal_cell(ui, 0).y > body.y && table_reveal_cell(ui, 0).y < body.y + pitch);
+
+    /* wholly in view: nothing moves */
+    CHECK(table_reveal_shown(table_reveal_cell(ui, 2), body));
+    CHECK_NEAR(table_reveal_step(ui, &c, 2), 0, 0.01);
+
+    /* below: just enough to show it, so it sits at the bottom and the next row stays cut off */
+    cui_rect r = table_reveal_cell(ui, 20);
+    CHECK(!table_reveal_shown(r, body));
+    float moved = table_reveal_step(ui, &c, 20);
+    CHECK(moved > 0 && moved <= r.y + r.h - (body.y + body.h) + pitch);
+    CHECK(table_reveal_shown(table_reveal_cell(ui, 20), body));
+    CHECK(!table_reveal_shown(table_reveal_cell(ui, 21), body));
+    CHECK(body.y + body.h - (table_reveal_cell(ui, 20).y + table_reveal_cell(ui, 20).h) < pitch / 2);
+    CHECK_NEAR(table_reveal_step(ui, &c, 20), 0, 0.01);   /* now in view: stays */
+
+    /* above: to its top, the row before it stays cut off */
+    r = table_reveal_cell(ui, 10);
+    CHECK(r.y < body.y);
+    moved = table_reveal_step(ui, &c, 10);
+    CHECK(moved < 0 && -moved <= body.y - r.y + pitch);
+    CHECK(table_reveal_shown(table_reveal_cell(ui, 10), body));
+    CHECK(!table_reveal_shown(table_reveal_cell(ui, 9), body));
+
+    /* the last row, and asked before the rows are built, as when keys are handled first */
+    c.early = true;
+    table_reveal_step(ui, &c, 29);
+    CHECK(table_reveal_shown(table_reveal_cell(ui, 29), body));
+    c.early = false;
+
+    /* rows that do not exist, and a call outside any table: nothing moves, nothing breaks */
+    float y0 = table_reveal_cell(ui, 0).y;
+    CHECK_NEAR(table_reveal_step(ui, &c, 30), 0, 0.01);
+    CHECK_NEAR(table_reveal_step(ui, &c, -1), 0, 0.01);
+    CHECK_NEAR(table_reveal_step(ui, &c, 1 << 30), 0, 0.01);
+    c.stray = true;
+    run(ui, build_table_reveal, &c, 2);
+    c.stray = false;
+    CHECK_NEAR(table_reveal_cell(ui, 0).y, y0, 0.01);
+    cui_destroy(ui);
+
+    /* a table without `height` does not scroll: the call leaves it alone */
+    ui = new_ctx();
+    c = (table_reveal_case){ .reveal = -1 };
+    run(ui, build_table_reveal, &c, 2);
+    y0 = table_reveal_cell(ui, 0).y;
+    CHECK_NEAR(table_reveal_step(ui, &c, 25), 0, 0.01);
+    CHECK_NEAR(table_reveal_cell(ui, 0).y, y0, 0.01);
+    cui_destroy(ui);
+
+    /* with motion on, a second reveal while the body still moves does not overshoot */
+    ui = new_ctx();
+    cui_set_reduced_motion(ui, false);
+    c = (table_reveal_case){ .reveal = -1, .scrolls = true };
+    run(ui, build_table_reveal, &c, 3);
+    body = table_reveal_body(ui);
+    c.reveal = 15;
+    run(ui, build_table_reveal, &c, 1);
+    c.reveal = -1;
+    run(ui, build_table_reveal, &c, 2);   /* partway there */
+    c.reveal = 16;
+    run(ui, build_table_reveal, &c, 1);
+    c.reveal = -1;
+    run(ui, build_table_reveal, &c, 120);
+    CHECK(table_reveal_shown(table_reveal_cell(ui, 16), body));
+    CHECK(!table_reveal_shown(table_reveal_cell(ui, 17), body));
+    cui_destroy(ui);
+}
+
+/* a table, a data grid or a tree table whose second column sorts high to low first */
+typedef struct { int which; cui_table_sort sort; int sort_changes; cui_rect bounds; } desc_first_case;
+static void build_desc_first(cui_ctx *ui, void *user) {
+    desc_first_case *c = user;
+    cui_column(ui, .pad = 20, .width = CUI_FILL, .height = CUI_FILL) {
+        if (c->which == 0) {
+            const cui_table_column cols[] = { { "Name", CUI_PX(150), CUI_TEXT_LEFT, true },
+                                              { "Stars", CUI_PX(100), CUI_TEXT_RIGHT, true, true },
+                                              { "Owner", CUI_PX(100), CUI_TEXT_LEFT, true } };
+            cui_table(ui, "df", cols, 3, .sort = &c->sort, .selectable = true) {
+                cui_table_row(ui, false);
+                cui_table_cell_text(ui, "atlas");
+                cui_table_cell_text(ui, "412");
+                cui_table_cell_text(ui, "Maya");
+            }
+        } else if (c->which == 1) {
+            static const cui_grid_column cols[] = { { "Name", 150, CUI_TEXT_LEFT, true }, { "Size", 100, CUI_TEXT_RIGHT, true, false, 0, true },
+                                                    { "Kind", 100, CUI_TEXT_LEFT, true } };
+            int first, last;
+            if (cui_data_grid_begin(ui, "df", cols, 3, 3, &first, &last, .height = CUI_PX(200), .sort = &c->sort)) {
+                for (int i = first; i < last; i++) {
+                    cui_data_grid_row(ui, i);
+                    cui_data_grid_cell_text(ui, "a");
+                    cui_data_grid_cell_text(ui, "1");
+                    cui_data_grid_cell_text(ui, "b");
+                }
+                cui_data_grid_end(ui);
+            }
+        } else {
+            static const cui_grid_column cols[] = { { "Name", 150, CUI_TEXT_LEFT, true }, { "Size", 100, CUI_TEXT_RIGHT, true, false, 0, true } };
+            static cui_tree_node nodes[] = { { -1, -1, 1, 0 }, { -1, -1, -1, 0 } };
+            cui_tree_table_begin(ui, "df", cols, 2, nodes, 2, .height = CUI_PX(200), .sort = &c->sort);
+            while (cui_tree_table_row(ui) >= 0) {
+                cui_tree_table_name(ui, "file", CUI_ICON_FILE);
+                cui_data_grid_cell_text(ui, "1");
+            }
+            if (cui_tree_table_end(ui).sort_changed) c->sort_changes++;
+        }
+        c->bounds = cui_get_rect(ui, cui_make_id(ui, "df"));
+    }
+}
+
+/** A column with descending_first sorts high to low on its first click, then reverses as any column does. */
+static void test_sort_descending_first(void) {
+    printf("table, data grid, tree table: descending_first columns\n");
+    for (int which = 0; which < 3; which++) {
+        cui_ctx *ui = new_ctx();
+        desc_first_case c = { .which = which, .sort = { .column = -1 } };
+        run(ui, build_desc_first, &c, 3);
+        cui_rect b = c.bounds;
+        CHECK(b.w >= 250 && b.h >= 40);
+        float pad = which == 0 ? 8 : 0, y = b.y + 19;
+        float name_x = b.x + pad + 60, second_x = b.x + pad + 150 + 50, third_x = b.x + pad + 250 + 50;
+        /* the first click on it: high to low; the second reverses; the third reverses back */
+        click_at(ui, build_desc_first, &c, second_x, y);
+        CHECK(c.sort.column == 1 && c.sort.descending);
+        click_at(ui, build_desc_first, &c, second_x, y);
+        CHECK(c.sort.column == 1 && !c.sort.descending);
+        click_at(ui, build_desc_first, &c, second_x, y);
+        CHECK(c.sort.column == 1 && c.sort.descending);
+        /* a column without it still starts low to high, also when coming from a descending one */
+        click_at(ui, build_desc_first, &c, name_x, y);
+        CHECK(c.sort.column == 0 && !c.sort.descending);
+        click_at(ui, build_desc_first, &c, second_x, y);
+        CHECK(c.sort.column == 1 && c.sort.descending);
+        if (which < 2) {
+            click_at(ui, build_desc_first, &c, third_x, y);
+            CHECK(c.sort.column == 2 && !c.sort.descending);
+        }
+        if (which == 2) CHECK(c.sort_changes == 5);
+        cui_destroy(ui);
+    }
+
+    /* the keyboard takes the same path: Tab to the Stars header, Enter sorts high to low */
+    cui_ctx *ui = new_ctx();
+    desc_first_case c = { .which = 0, .sort = { .column = -1 } };
+    run(ui, build_desc_first, &c, 3);
+    key(ui, build_desc_first, &c, CUI_KEY_TAB, 0);
+    key(ui, build_desc_first, &c, CUI_KEY_TAB, 0);
+    key(ui, build_desc_first, &c, CUI_KEY_ENTER, 0);
+    CHECK(c.sort.column == 1 && c.sort.descending);
+    key(ui, build_desc_first, &c, CUI_KEY_ENTER, 0);
+    CHECK(c.sort.column == 1 && !c.sort.descending);
     cui_destroy(ui);
 }
 
@@ -3245,6 +3807,8 @@ typedef struct {
     bool draggable, apply, refuse_inside;      /* drag and drop: apply moves the nodes with cui_tree_move */
     bool disabled;                             /* builds the table in a disabled scope */
     int drops, drop_target, drop_where, drop_count, dropped[8];
+    bool menu, menu_shown;                     /* menu: builds the context menu; menu_shown: it was built this frame */
+    int menu_node, menu_chosen;
 } ttab_ctx;
 static const char *ttab_label(void *user, int n) { ttab_ctx *t = user; return t->names ? t->names[n] : NULL; }
 static bool ttab_can_drop(void *user, int target, int where) { ttab_ctx *t = user; (void)target; return !(t->refuse_inside && where == CUI_TREE_DROP_INSIDE); }
@@ -3282,6 +3846,14 @@ static void build_ttab(cui_ctx *ui, void *u) {
             t->drop_target = ev.drop_target; t->drop_where = ev.drop_where; t->drop_count = ev.drop_count;
             for (int k = 0; k < ev.drop_count && k < 8; k++) t->dropped[k] = ev.dropped[k];
             if (t->apply) t->root = cui_tree_move(t->nodes, t->count, t->root, ev.dropped, ev.drop_count, ev.drop_target, ev.drop_where);
+        }
+        t->menu_shown = false;
+        int node = -1;
+        if (t->menu) cui_tree_table_menu(ui, "tt", &node) {
+            t->menu_shown = true;
+            t->menu_node = node;
+            if (cui_menu_item(ui, "Rename")) t->menu_chosen = node;
+            cui_menu_item(ui, "Delete");
         }
         if (t->disabled) cui_pop_disabled(ui);
     }
@@ -3668,6 +4240,120 @@ static bool ttab_kids(const cui_tree_node *nd, int parent, const int *want, int 
     return c == -1;
 }
 
+static void ttab_right_click(cui_ctx *ui, ttab_ctx *t, float x, float y) {
+    cui_input_mouse_move(ui, x, y);
+    run(ui, build_ttab, t, 1);
+    cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, true);
+    run(ui, build_ttab, t, 1);
+    cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, false);
+    run(ui, build_ttab, t, 1);
+}
+
+static void test_tree_table_menu(void) {
+    printf("tree table context menu: the node under the pointer, selection, Shift+F10, keys, closing\n");
+    cui_ctx *ui = new_ctx();
+    cui_set_viewport(ui, 900, 600, 1);
+    /* 0 A { 1 A1 { 3 A1a }, 2 A2 }, 4 B { 5 B1 }, 6 C; rows A, A1, A2, B, C */
+    cui_tree_node nd[8];
+    for (int k = 0; k < 8; k++) { nd[k].parent = nd[k].first_child = nd[k].next_sibling = -1; nd[k].flags = 0; }
+    { int top[] = { 0, 4, 6 }, a[] = { 1, 2 }, a1[] = { 3 }, bb[] = { 5 };
+      ttab_link(nd, -1, top, 3); ttab_link(nd, 0, a, 2); ttab_link(nd, 1, a1, 1); ttab_link(nd, 4, bb, 1); }
+    nd[0].flags = nd[1].flags = nd[4].flags = CUI_TREE_HAS_CHILDREN;
+    nd[0].flags |= CUI_TREE_OPEN;
+    ttab_ctx t;
+    memset(&t, 0, sizeof t);
+    t.nodes = nd; t.count = 7; t.cursor = -1; t.sort.column = -1;
+    t.activated = t.expanded = t.collapsed = -1;
+    t.draggable = true;
+    t.menu_node = t.menu_chosen = -1;
+    run(ui, build_ttab, &t, 3);
+    cui_rect g = rect_of(ui, t.grid_id);
+    /* without a menu the right button does nothing */
+    ttab_right_click(ui, &t, g.x + 300, ttab_row_y(g, 3));
+    CHECK(ttab_selected(&t) == 0 && t.cursor == -1);
+    /* a right click opens the menu for the row under the pointer and selects it */
+    t.menu = true;
+    run(ui, build_ttab, &t, 1);
+    ttab_right_click(ui, &t, g.x + 300, ttab_row_y(g, 3));
+    CHECK(t.menu_shown && t.menu_node == 4);
+    CHECK(t.cursor == 4 && (nd[4].flags & CUI_TREE_SELECTED) && ttab_selected(&t) == 1);
+    CHECK(t.drops == 0 && !(nd[4].flags & CUI_TREE_OPEN));
+    /* inside a selection of several, the selection stays */
+    cui_input_mouse_leave(ui);
+    key(ui, build_ttab, &t, CUI_KEY_ESCAPE, 0);   /* closes the menu; the selection stays */
+    run(ui, build_ttab, &t, 30);
+    CHECK(!t.menu_shown && ttab_selected(&t) == 1);
+    click_at(ui, build_ttab, &t, g.x + 300, ttab_row_y(g, 1));
+    key(ui, build_ttab, &t, CUI_KEY_DOWN, CUI_MOD_SHIFT);
+    CHECK(ttab_selected(&t) == 2 && t.cursor == 2);
+    ttab_right_click(ui, &t, g.x + 300, ttab_row_y(g, 1));
+    CHECK(t.menu_shown && t.menu_node == 1 && t.cursor == 1);
+    CHECK((nd[1].flags & CUI_TREE_SELECTED) && (nd[2].flags & CUI_TREE_SELECTED) && ttab_selected(&t) == 2);
+    /* another row while it is open: the menu moves to that node */
+    ttab_right_click(ui, &t, g.x + 300, ttab_row_y(g, 4));
+    CHECK(t.menu_shown && t.menu_node == 6 && ttab_selected(&t) == 1 && (nd[6].flags & CUI_TREE_SELECTED));
+    /* the open menu takes the keys: Down and Enter pick an item, the tree stays */
+    cui_input_mouse_leave(ui);
+    run(ui, build_ttab, &t, 1);
+    key(ui, build_ttab, &t, CUI_KEY_DOWN, 0);
+    key(ui, build_ttab, &t, CUI_KEY_ENTER, 0);
+    CHECK(t.menu_chosen == 6 && t.cursor == 6 && t.activated == -1);
+    run(ui, build_ttab, &t, 30);
+    CHECK(!t.menu_shown);
+    /* Shift+F10 opens it for the cursor row; Down then moves in the menu, not the tree */
+    key(ui, build_ttab, &t, CUI_KEY_UP, 0);
+    CHECK(t.cursor == 4);
+    key(ui, build_ttab, &t, CUI_KEY_F10, CUI_MOD_SHIFT);
+    CHECK(t.menu_shown && t.menu_node == 4 && (nd[4].flags & CUI_TREE_SELECTED));
+    key(ui, build_ttab, &t, CUI_KEY_DOWN, 0);
+    CHECK(t.cursor == 4);
+    key(ui, build_ttab, &t, CUI_KEY_ESCAPE, 0);
+    run(ui, build_ttab, &t, 30);
+    CHECK(!t.menu_shown && t.cursor == 4);
+    /* the chevron belongs to its row: a right click there opens the menu and leaves the folder as it was */
+    ttab_right_click(ui, &t, g.x + 22, ttab_row_y(g, 0));
+    CHECK(t.menu_shown && t.menu_node == 0 && (nd[0].flags & CUI_TREE_OPEN));
+    /* the menu closes when its node is hidden */
+    ttab_right_click(ui, &t, g.x + 300, ttab_row_y(g, 2));
+    CHECK(t.menu_shown && t.menu_node == 2);
+    nd[0].flags &= ~(uint32_t)CUI_TREE_OPEN;
+    run(ui, build_ttab, &t, 30);
+    CHECK(!t.menu_shown);
+    /* and when the caller stops building it */
+    ttab_right_click(ui, &t, g.x + 300, ttab_row_y(g, 0));
+    CHECK(t.menu_shown && t.menu_node == 0);
+    t.menu = false;
+    run(ui, build_ttab, &t, 3);
+    t.menu = true;
+    run(ui, build_ttab, &t, 30);
+    CHECK(!t.menu_shown);
+    /* not while a row is held to drag: neither a right press nor Shift+F10 opens it, and the drop still lands */
+    { int drops = t.drops;
+      float x = g.x + 300, y = ttab_row_y(g, 1);
+      cui_input_mouse_move(ui, x, y);
+      run(ui, build_ttab, &t, 1);
+      cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+      run(ui, build_ttab, &t, 1);
+      ttab_right_click(ui, &t, x, y);   /* the left button is still down: the press may become a drag */
+      CHECK(!t.menu_shown);
+      for (int i = 1; i <= 4; i++) { cui_input_mouse_move(ui, x, y + 8 * i); run(ui, build_ttab, &t, 1); }
+      key(ui, build_ttab, &t, CUI_KEY_F10, CUI_MOD_SHIFT);
+      CHECK(!t.menu_shown);
+      cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+      run(ui, build_ttab, &t, 2);
+      CHECK(!t.menu_shown && t.drops == drops + 1); }
+    /* a table that becomes disabled closes its menu, and it stays closed when the table comes back */
+    ttab_right_click(ui, &t, g.x + 300, ttab_row_y(g, 0));
+    CHECK(t.menu_shown);
+    t.disabled = true;
+    run(ui, build_ttab, &t, 30);
+    CHECK(!t.menu_shown);
+    t.disabled = false;
+    run(ui, build_ttab, &t, 30);
+    CHECK(!t.menu_shown);
+    cui_destroy(ui);
+}
+
 static void test_tree_table_drag(void) {
     printf("tree table drag and drop: targets, hold to open, Esc, refusals, several nodes, edge scroll; cui_tree_move\n");
     cui_ctx *ui = new_ctx();
@@ -3965,6 +4651,36 @@ static void test_dialog_escape_after_edit(void) {
     cui_destroy(ui);
 }
 
+typedef struct { char text[32]; bool wants_before; int hotkey_hits; } wants_kb_ctx;
+static void build_wants_kb(cui_ctx *ui, void *u) {
+    wants_kb_ctx *c = u;
+    c->wants_before = cui_wants_keyboard(ui);
+    if (!c->wants_before && cui_key_pressed(ui, CUI_KEY_M)) c->hotkey_hits++;
+    cui_input(ui, "Filter", c->text, sizeof c->text, .autofocus = true);
+}
+
+/** cui_wants_keyboard stays true before the focused input renders on the next frame. */
+static void test_wants_keyboard_frame_order(void) {
+    printf("keyboard: cui_wants_keyboard is true before focused input builds\n");
+    cui_ctx *ui = new_ctx();
+    wants_kb_ctx c;
+    memset(&c, 0, sizeof c);
+    run(ui, build_wants_kb, &c, 1);
+    CHECK(!c.wants_before && cui_wants_keyboard(ui));
+    /* typing 'm' on the next frame must not fire an app hotkey checked before cui_input */
+    cui_input_key(ui, CUI_KEY_M, true, 0);
+    cui_input_text(ui, "m");
+    run(ui, build_wants_kb, &c, 1);
+    cui_input_key(ui, CUI_KEY_M, false, 0);
+    CHECK(c.wants_before && c.hotkey_hits == 0 && strcmp(c.text, "m") == 0);
+    /* Escape unfocuses the field; after end_frame and on the next frame it is false again */
+    key(ui, build_wants_kb, &c, CUI_KEY_ESCAPE, 0);
+    CHECK(!cui_wants_keyboard(ui));
+    key(ui, build_wants_kb, &c, CUI_KEY_M, 0);
+    CHECK(!c.wants_before && c.hotkey_hits == 1);
+    cui_destroy(ui);
+}
+
 typedef struct { bool open, draggable, resizable; int inside; cui_id button; } dlg_move_ctx;
 
 static void build_dialog_move(cui_ctx *ui, void *u) {
@@ -4148,6 +4864,53 @@ static void build_trap_in_inactive_scope(cui_ctx *ui, void *u) {
     cui_focus_scope(ui, 1, false) { build_trap(ui, u); }
 }
 
+typedef struct { char buf[32]; cui_id input_id, canvas_id; bool focus_before, clear_after_comp; } focus_id_ctx;
+static void paint_focus_id_canvas(cui_ctx *ui, cui_rect r, void *user) { (void)ui; (void)r; (void)user; }
+static void build_focus_id(cui_ctx *ui, void *u) {
+    focus_id_ctx *c = u;
+    if (c->focus_before && c->input_id) {
+        cui_focus_id(ui, c->input_id);
+        c->focus_before = false;
+    }
+    cui_input(ui, "Search", c->buf, sizeof c->buf);
+    c->input_id = cui_last_id(ui);
+    cui_canvas_ex(ui, "Comp", CUI_PX(80), CUI_PX(40), paint_focus_id_canvas, NULL, 0,
+                  &(cui_canvas_opts){ .focusable = true, .component_input = true });
+    c->canvas_id = cui_last_id(ui);
+    if (c->clear_after_comp) {
+        cui_request_component_focus(ui, c->canvas_id);
+        cui_focus_id(ui, 0);
+        c->clear_after_comp = false;
+    }
+}
+
+static void test_focus_id(void) {
+    printf("focus: cui_focus_id focuses any focusable control and 0 clears focus\n");
+    cui_ctx *ui = new_ctx();
+    focus_id_ctx c;
+    memset(&c, 0, sizeof c);
+    run(ui, build_focus_id, &c, 1);
+    CHECK(c.input_id != 0 && c.canvas_id != 0 && cui_focused_id(ui) == 0 && !cui_wants_keyboard(ui));
+    /* requesting focus before the control is built takes effect on the same frame */
+    c.focus_before = true;
+    run(ui, build_focus_id, &c, 1);
+    CHECK(cui_focused_id(ui) == c.input_id && cui_wants_keyboard(ui));
+    /* passing 0 clears focus */
+    cui_focus_id(ui, 0);
+    run(ui, build_focus_id, &c, 1);
+    CHECK(cui_focused_id(ui) == 0 && !cui_wants_keyboard(ui));
+    /* passing 0 also cancels an earlier component focus request from the same frame */
+    c.clear_after_comp = true;
+    run(ui, build_focus_id, &c, 1);
+    CHECK(cui_focused_id(ui) == 0);
+    /* requesting focus between frames takes effect on the next frame */
+    cui_focus_id(ui, c.input_id);
+    CHECK(cui_needs_redraw(ui));
+    run(ui, build_focus_id, &c, 1);
+    CHECK(cui_focused_id(ui) == c.input_id && cui_wants_keyboard(ui));
+    cui_destroy(ui);
+}
+
 static void test_focus_trap(void) {
     printf("overlays: tab focus stays inside a modal\n");
     cui_ctx *ui = new_ctx();
@@ -4306,6 +5069,41 @@ static void test_tag_limit_batch(void) {
     type(ui, build_extras, &x, "one,two,");
     if (strcmp(x.tags, "one") != 0) printf("  Tags after one input event: %s\n", x.tags);
     CHECK(strcmp(x.tags, "one") == 0);
+    cui_destroy(ui);
+}
+
+typedef struct { char tags[1024]; cui_id id; } many_tags_ctx;
+
+/** Draw a tag input whose buffer holds more tags than the field shows. */
+static void build_many_tags(cui_ctx *ui, void *u) {
+    many_tags_ctx *x = u;
+    cui_tag_input(ui, "tags", x->tags, sizeof x->tags);
+    x->id = cui_last_id(ui);
+}
+
+/** Write tags t0 to t(count - 1), skipping one index, as the field stores them. */
+static void tag_list(char *out, size_t cap, int count, int skip) {
+    size_t o = 0;
+    out[0] = 0;
+    for (int k = 0; k < count && o < cap; k++)
+        if (k != skip) o += (size_t)snprintf(out + o, cap - o, "%st%d", o ? ", " : "", k);
+}
+
+/** Backspace removes the last shown tag and keeps the tags beyond the shown slots. */
+static void test_tag_remove_keeps_hidden(void) {
+    printf("tag input: removing a shown tag keeps the hidden tags\n");
+    cui_ctx *ui = new_ctx();
+    many_tags_ctx x;
+    memset(&x, 0, sizeof x);
+    tag_list(x.tags, sizeof x.tags, 66, -1);
+    run(ui, build_many_tags, &x, 2);
+    cui_rect r = rect_of(ui, x.id);
+    click_at(ui, build_many_tags, &x, r.x + r.w - 12, r.y + r.h - 12);
+    key(ui, build_many_tags, &x, CUI_KEY_BACKSPACE, 0);
+    char want[1024];
+    tag_list(want, sizeof want, 66, 63);
+    if (strcmp(x.tags, want) != 0) printf("  Tags after Backspace: %s\n", x.tags);
+    CHECK(strcmp(x.tags, want) == 0);
     cui_destroy(ui);
 }
 
@@ -5015,6 +5813,171 @@ static void test_chrome(void) {
     empty = cui_doc_tabs(ui, "none", NULL, 0, NULL);
     cui_end_frame(ui);
     CHECK(empty.close == -1 && empty.move_from == -1 && !empty.changed);
+    cui_destroy(ui);
+}
+
+typedef struct {
+    bool custom, maximized, resizable, sidebar, dialog;
+    int pressed[4], tool;
+    cui_id tool_id, body_id;
+} tbar_ctx;
+static bool tbar_window_frame(void *u, cui_window_frame *f) {
+    tbar_ctx *t = u;
+    if (!t->custom) return false;
+    f->maximized = t->maximized;
+    f->resizable = t->resizable;
+    return true;
+}
+static void tbar_window_button(void *u, cui_window_button b) { ((tbar_ctx *)u)->pressed[b]++; }
+
+/* A sidebar column whose own segment reaches into the title bar, and the main segment with the
+ * icon, the title, one control and the window buttons. */
+static void build_tbar(cui_ctx *ui, void *u) {
+    tbar_ctx *t = u;
+    cui_row(ui, .width = CUI_FILL, .height = CUI_FILL) {
+        cui_column(ui, .width = CUI_PX(160), .height = CUI_FILL) {
+            if (t->sidebar) cui_title_bar(ui, "side", .no_window_buttons = true) {}
+        }
+        cui_column(ui, .width = CUI_FILL, .height = CUI_FILL) {
+            cui_title_bar(ui, "main", .icon = CUI_ICON_NOTEBOOK_PEN, .title = "Notes") {
+                if (cui_button(ui, "Tool", .size = CUI_SIZE_SM)) t->tool++;
+                t->tool_id = cui_last_id(ui);
+            }
+            cui_button(ui, "Body");
+            t->body_id = cui_last_id(ui);
+            cui_dialog(ui, "Settings", &t->dialog) { cui_text(ui, "Over the title bar"); }
+        }
+    }
+}
+static void build_nothing(cui_ctx *ui, void *u) { (void)ui; (void)u; }
+
+/* A bar narrower than the app's controls in it. */
+static void build_tbar_narrow(cui_ctx *ui, void *u) {
+    float *width = u;
+    cui_column(ui, .width = CUI_PX(*width), .height = CUI_FILL) {
+        cui_title_bar(ui, "main", .title = "Notes") {
+            cui_box(ui, .id = "wide", .width = CUI_PX(300), .height = CUI_PX(24)) {}
+        }
+    }
+}
+
+static cui_ctx *tbar_ctx_new(tbar_ctx *t) {
+    cui_ctx *ui = new_ctx();
+    cui_set_platform(ui, &(cui_platform_iface){ .user = t, .set_clipboard = clip_set, .get_clipboard = clip_get,
+                                                .window_frame = tbar_window_frame, .window_button = tbar_window_button });
+    return ui;
+}
+
+static void test_title_bar(void) {
+    printf("title bar: caption, window buttons, segments and fallback\n");
+    tbar_ctx t = { .custom = true, .resizable = true, .sidebar = true };
+    cui_ctx *ui = tbar_ctx_new(&t);
+    run(ui, build_tbar, &t, 3);
+    cui_rect bar = rect_of(ui, cui_make_id(ui, "main"));
+    cui_rect tool = rect_of(ui, t.tool_id);
+    cui_rect mn = rect_of(ui, scoped_id(ui, "main", "#minimize"));
+    cui_rect mx = rect_of(ui, scoped_id(ui, "main", "#maximize"));
+    cui_rect cl = rect_of(ui, scoped_id(ui, "main", "#close"));
+    CHECK(bar.y == 0 && bar.h == 40);
+    CHECK(mn.w == 46 && mx.w == 46 && cl.w == 46 && mn.h == 40);
+    CHECK(mn.x < mx.x && mx.x < cl.x && cl.x + cl.w == bar.x + bar.w);
+    CHECK(tool.w > 0 && tool.x + tool.w < mn.x);
+
+    /* the empty space and the title move the window; controls and window buttons stay controls,
+     * except that the maximize button is the snap layouts' target */
+    float cy = bar.y + bar.h / 2, gap_x = (tool.x + tool.w + mn.x) / 2;
+    CHECK(cui_title_bar_hit_test(ui, gap_x, cy) == CUI_TITLE_BAR_CAPTION);
+    CHECK(cui_title_bar_hit_test(ui, bar.x + 40, cy) == CUI_TITLE_BAR_CAPTION);
+    CHECK(cui_title_bar_hit_test(ui, center(tool).x, center(tool).y) == CUI_TITLE_BAR_NONE);
+    CHECK(cui_title_bar_hit_test(ui, center(mn).x, cy) == CUI_TITLE_BAR_NONE);
+    CHECK(cui_title_bar_hit_test(ui, center(mx).x, cy) == CUI_TITLE_BAR_MAXIMIZE);
+    CHECK(cui_title_bar_hit_test(ui, center(cl).x, cy) == CUI_TITLE_BAR_NONE);
+    CHECK(cui_title_bar_hit_test(ui, gap_x, bar.y + bar.h + 20) == CUI_TITLE_BAR_NONE);
+    CHECK(cui_title_bar_hit_test(ui, 80, cy) == CUI_TITLE_BAR_CAPTION);   /* the sidebar's segment */
+    CHECK(rect_of(ui, scoped_id(ui, "side", "#close")).w == 0);
+
+    /* while a frame is being built (a blocking file dialog keeps the window's messages coming),
+     * the hit test answers for the last whole frame, also when only the sidebar's segment of the
+     * new one is built yet */
+    cui_begin_frame(ui, 1.0f / 60.0f);
+    cui_title_bar(ui, "side", .no_window_buttons = true) {}
+    CHECK(cui_title_bar_hit_test(ui, gap_x, cy) == CUI_TITLE_BAR_CAPTION);
+    CHECK(cui_title_bar_hit_test(ui, center(mx).x, cy) == CUI_TITLE_BAR_MAXIMIZE);
+    cui_end_frame(ui);
+    run(ui, build_tbar, &t, 2);
+    t.sidebar = false;
+    run(ui, build_tbar, &t, 2);
+    CHECK(cui_title_bar_hit_test(ui, 80, cy) == CUI_TITLE_BAR_NONE);
+
+    /* while a control is pressed and dragged over the bar, the window does not move */
+    cui_input_mouse_move(ui, center(tool).x, center(tool).y);
+    run(ui, build_tbar, &t, 1);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+    run(ui, build_tbar, &t, 1);
+    cui_input_mouse_move(ui, gap_x, cy);
+    run(ui, build_tbar, &t, 1);
+    CHECK(cui_title_bar_hit_test(ui, gap_x, cy) == CUI_TITLE_BAR_NONE);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+    run(ui, build_tbar, &t, 2);   /* the control lets go in the frame after the release */
+    CHECK(t.tool == 0);
+    CHECK(cui_title_bar_hit_test(ui, gap_x, cy) == CUI_TITLE_BAR_CAPTION);
+
+    /* the window buttons reach the platform; maximized, the middle one restores */
+    click_at(ui, build_tbar, &t, center(mn).x, cy);
+    click_at(ui, build_tbar, &t, center(mx).x, cy);
+    CHECK(t.pressed[CUI_WINDOW_BUTTON_MINIMIZE] == 1 && t.pressed[CUI_WINDOW_BUTTON_MAXIMIZE] == 1);
+    t.maximized = true;
+    click_at(ui, build_tbar, &t, center(mx).x, cy);
+    click_at(ui, build_tbar, &t, center(cl).x, cy);
+    CHECK(t.pressed[CUI_WINDOW_BUTTON_RESTORE] == 1 && t.pressed[CUI_WINDOW_BUTTON_CLOSE] == 1);
+    CHECK(t.pressed[CUI_WINDOW_BUTTON_MAXIMIZE] == 1);
+
+    /* the window buttons leave the focus where it was (the control pressed above), and Tab
+     * reaches the controls, never the window buttons */
+    CHECK(cui_focused_id(ui) == t.tool_id);
+    cui_input_mouse_move(ui, 400, 400);
+    key(ui, build_tbar, &t, CUI_KEY_TAB, 0);
+    CHECK(cui_focused_id(ui) == t.body_id);
+    key(ui, build_tbar, &t, CUI_KEY_TAB, 0);
+    CHECK(cui_focused_id(ui) == t.tool_id);
+
+    /* a modal dialog covers the bar; a frame without a title bar has no caption */
+    t.dialog = true;
+    run(ui, build_tbar, &t, 3);
+    CHECK(cui_title_bar_hit_test(ui, gap_x, cy) == CUI_TITLE_BAR_NONE);
+    t.dialog = false;
+    run(ui, build_tbar, &t, 3);
+    CHECK(cui_title_bar_hit_test(ui, gap_x, cy) == CUI_TITLE_BAR_CAPTION);
+    run(ui, build_nothing, &t, 1);
+    CHECK(cui_title_bar_hit_test(ui, gap_x, cy) == CUI_TITLE_BAR_NONE);
+
+    /* narrower than its controls, the bar clips them and keeps the window buttons inside */
+    float narrow = 300;
+    run(ui, build_tbar_narrow, &narrow, 3);
+    bar = rect_of(ui, cui_make_id(ui, "main"));
+    cl = rect_of(ui, scoped_id(ui, "main", "#close"));
+    mn = rect_of(ui, scoped_id(ui, "main", "#minimize"));
+    CHECK(bar.w == 300 && cl.x + cl.w == bar.x + bar.w && mn.x == bar.x + bar.w - 3 * 46);
+    CHECK(cui_title_bar_hit_test(ui, center(cl).x, cy) == CUI_TITLE_BAR_NONE);
+
+    /* a fixed-size window has no maximize button */
+    t.resizable = false;
+    run(ui, build_tbar, &t, 3);
+    bar = rect_of(ui, cui_make_id(ui, "main"));
+    mn = rect_of(ui, scoped_id(ui, "main", "#minimize"));
+    cl = rect_of(ui, scoped_id(ui, "main", "#close"));
+    CHECK(mn.x + mn.w == cl.x && cl.x + cl.w == bar.x + bar.w);   /* minimize moved up beside close */
+    CHECK(cui_title_bar_hit_test(ui, center(mx).x, cy) == CUI_TITLE_BAR_NONE);
+    cui_destroy(ui);
+
+    /* where the system draws the title bar it is the same bar without window buttons */
+    tbar_ctx sys = { .custom = false, .resizable = true };
+    ui = tbar_ctx_new(&sys);
+    run(ui, build_tbar, &sys, 3);
+    bar = rect_of(ui, cui_make_id(ui, "main"));
+    CHECK(bar.h == 40 && bar.w > 0);
+    CHECK(rect_of(ui, scoped_id(ui, "main", "#minimize")).w == 0 && rect_of(ui, scoped_id(ui, "main", "#close")).w == 0);
+    CHECK(rect_of(ui, sys.tool_id).w > 0);
     cui_destroy(ui);
 }
 
@@ -6023,6 +6986,58 @@ static void gauge_probe(gauge_case g, int *breaks, bool *bottom) {
     cui_destroy(ui);
 }
 
+/* Text vertices of the last frame drawn in exactly color c. */
+static int text_in_color(cui_ctx *ui, cui_color c) {
+    const cui_draw_data *dd = cui_get_draw_data(ui);
+    int n = 0;
+    for (int i = 0; i < dd->vertex_count; i++) {
+        const cui_vertex *v = &dd->vertices[i];
+        if (v->mode == CUI_SHADE_TEXT && memcmp(&v->color, &c, sizeof c) == 0) n++;
+    }
+    return n;
+}
+
+static void build_metric(cui_ctx *ui, void *user) {
+    cui_metric_ex(ui, "Waiting", "3", user);
+}
+
+static void test_metric_value_color(void) {
+    printf("metric: the value takes its own color, the change keeps its meaning\n");
+    cui_ctx *ui = new_ctx();
+    cui_metric_opts o;
+    memset(&o, 0, sizeof o);
+    run(ui, build_metric, &o, 2);
+    cui_color fg = cui_color_of(ui, CUI_COLOR_FOREGROUND), danger = cui_color_of(ui, CUI_COLOR_DANGER);
+    cui_color success = cui_color_of(ui, CUI_COLOR_SUCCESS);
+    CHECK(text_in_color(ui, fg) > 0);                  /* unset: the value in the text color */
+    CHECK(text_in_color(ui, danger) == 0);
+
+    o.color = CUI_COLOR_DANGER;
+    run(ui, build_metric, &o, 2);
+    CHECK(text_in_color(ui, danger) > 0);              /* the value, in the theme's danger color */
+    CHECK(text_in_color(ui, fg) == 0);                 /* nothing else in the card is in the text color */
+
+    o.delta = 4.2f;                                    /* a rise, good news: the change stays green */
+    run(ui, build_metric, &o, 2);
+    CHECK(text_in_color(ui, success) > 0);
+    CHECK(text_in_color(ui, danger) > 0);
+
+    memset(&o, 0, sizeof o);
+    o.color = CUI_RGB(0x2A6FDB);                       /* a plain color is used as given */
+    run(ui, build_metric, &o, 2);
+    CHECK(text_in_color(ui, CUI_RGB(0x2A6FDB)) > 0);
+    CHECK(text_in_color(ui, fg) == 0);
+
+    o.color = CUI_COLOR_DANGER;                        /* a token follows the theme */
+    cui_set_theme(ui, CUI_THEME_DARK);
+    run(ui, build_metric, &o, 2);
+    cui_color dark_danger = cui_color_of(ui, CUI_COLOR_DANGER);
+    CHECK(memcmp(&dark_danger, &danger, sizeof danger) != 0);
+    CHECK(text_in_color(ui, dark_danger) > 0);
+    CHECK(text_in_color(ui, danger) == 0);
+    cui_destroy(ui);
+}
+
 static void test_radial_gauge_styles(void) {
     printf("radial gauge: the style follows the options\n");
     int breaks; bool bottom;
@@ -6611,7 +7626,7 @@ typedef struct {
     cui_id card[3], pin_a_out, pin_b_in, pin_b_float, pin_c_in;
     cui_rect slider;
     int created, removed, deleted, last_from, last_to, last_removed, last_deleted;
-    bool sel_a;
+    bool sel_a, sel_c;
 } nodes_ctx;
 
 static void build_nodes(cui_ctx *ui, void *user) {
@@ -6635,7 +7650,7 @@ static void build_nodes(cui_ctx *ui, void *user) {
             cui_node_end(ui);
         }
         if (a->alive[2]) {
-            cui_node_begin(ui, 3, &a->pos[2][0], &a->pos[2][1], "Output");
+            a->sel_c = cui_node_begin(ui, 3, &a->pos[2][0], &a->pos[2][1], "Output");
             a->card[2] = cui_last_id(ui);
             cui_node_input(ui, 30, "Base", .type = 1);
             a->pin_c_in = cui_last_id(ui);
@@ -6695,6 +7710,46 @@ static void test_disabled_node_editor_wheel(void) {
     cui_input_scroll(ui, 0, 2);
     run(ui, build_node_wheel, &n, 1);
     CHECK(n.view.zoom > 1);
+    cui_destroy(ui);
+}
+
+/** A marquee selects a card only while it overlaps it: touching its edge is not enough, and
+ * shrinking back off it drops it again, while what a Shift marquee started with stays. */
+static void test_node_editor_marquee_edge(void) {
+    printf("node editor: a marquee selects only what it overlaps\n");
+    cui_ctx *ui = new_ctx();
+    nodes_ctx a;
+    memset(&a, 0, sizeof a);
+    float init[3][2] = { { 20, 20 }, { 300, 200 }, { 20, 300 } };
+    memcpy(a.pos, init, sizeof init);
+    a.alive[0] = a.alive[1] = a.alive[2] = true;
+    run(ui, build_nodes, &a, 3);
+    cui_rect ca = cui_get_rect(ui, a.card[0]), cc = cui_get_rect(ui, a.card[2]);
+    click_at(ui, build_nodes, &a, cc.x + 30, cc.y + 10);   /* the Output card first */
+    CHECK(a.sel_c && !a.sel_a);
+    /* Shift and drag from the empty canvas right of the Source card, leftwards: the
+     * marquee's left edge lands on the card's right edge, then inside it, then off it */
+    float right = ca.x + ca.w, y = ca.y + 8;
+    cui_input_key(ui, CUI_KEY_NONE, false, CUI_MOD_SHIFT);
+    cui_input_mouse_move(ui, right + 60, y);
+    run(ui, build_nodes, &a, 1);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+    run(ui, build_nodes, &a, 1);
+    cui_input_mouse_move(ui, right + 30, y + 6);
+    run(ui, build_nodes, &a, 1);
+    cui_input_mouse_move(ui, right, y + 6);              /* edge on edge: touching only */
+    run(ui, build_nodes, &a, 1);
+    CHECK(!a.sel_a && a.sel_c);
+    cui_input_mouse_move(ui, right - 10, y + 6);         /* inside the card */
+    run(ui, build_nodes, &a, 1);
+    CHECK(a.sel_a && a.sel_c);
+    cui_input_mouse_move(ui, right + 1, y + 6);          /* back off it */
+    run(ui, build_nodes, &a, 1);
+    CHECK(!a.sel_a && a.sel_c);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+    run(ui, build_nodes, &a, 2);
+    cui_input_key(ui, CUI_KEY_NONE, false, 0);
+    CHECK(!a.sel_a && a.sel_c);
     cui_destroy(ui);
 }
 
@@ -6852,6 +7907,681 @@ static void test_node_editor_state_select(void) {
     cui_set_theme(ui, CUI_THEME_DARK);
     run(ui, build_nsel, &a, 2);
     CHECK(a.sel[1]);
+    cui_destroy(ui);
+}
+
+/* board ---------------------------------------------------------------- */
+
+typedef struct {
+    cui_node_view view;
+    cui_rect rect[4];
+    bool alive[4], visible[4], sel[4], locked3;
+    int links[4][3]; int link_n;
+    cui_id card[4];
+    float value;
+    cui_rect slider;
+    int deleted, removed, last_deleted, last_removed;
+    bool read_only, drag_selects, link_sel;
+    float snap;
+} board_ctx;
+
+static void build_board(cui_ctx *ui, void *user) {
+    board_ctx *a = user;
+    if (cui_board_begin(ui, "map", &a->view, .height = CUI_PX(500), .read_only = a->read_only, .drag_selects = a->drag_selects, .snap = a->snap)) {
+        for (int i = 0; i < 4; i++) {
+            if (!a->alive[i]) continue;
+            a->visible[i] = false;
+            cui_board_item(ui, i, &a->rect[i], .tone = i == 1 ? CUI_TONE_INFO : CUI_TONE_NEUTRAL, .locked = i == 3 && a->locked3) {
+                a->visible[i] = true;
+                cui_text(ui, "Idea");
+                if (i == 1) { cui_slider(ui, "##v", &a->value, 0, 100); a->slider = cui_last_rect(ui); }
+            }
+            if (a->visible[i]) a->card[i] = cui_last_id(ui);
+            a->sel[i] = cui_board_selected(ui, i);
+        }
+        a->link_sel = false;
+        for (int k = 0; k < a->link_n; k++)
+            if (cui_board_link(ui, a->links[k][0], a->links[k][1], a->links[k][2], .path = k ? CUI_BOARD_STRAIGHT : CUI_BOARD_CURVE)) a->link_sel = true;
+        int id;
+        while (cui_board_item_deleted(ui, &id)) { a->deleted++; a->last_deleted = id; if (id >= 0 && id < 4) a->alive[id] = false; }
+        while (cui_board_link_removed(ui, &id)) {
+            a->removed++; a->last_removed = id;
+            for (int k = 0; k < a->link_n; k++) if (a->links[k][0] == id) { memcpy(a->links[k], a->links[--a->link_n], sizeof a->links[k]); break; }
+        }
+        cui_board_end(ui);
+    }
+}
+
+static void board_drag(cui_ctx *ui, board_ctx *a, cui_vec2 from, cui_vec2 to, int mods) {
+    cui_input_key(ui, CUI_KEY_NONE, false, mods);
+    cui_input_mouse_move(ui, from.x, from.y);
+    run(ui, build_board, a, 1);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+    run(ui, build_board, a, 1);
+    for (int k = 1; k <= 6; k++) {
+        cui_input_mouse_move(ui, from.x + (to.x - from.x) * k / 6.0f, from.y + (to.y - from.y) * k / 6.0f);
+        run(ui, build_board, a, 1);
+    }
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+    run(ui, build_board, a, 2);
+    cui_input_key(ui, CUI_KEY_NONE, false, 0);
+}
+
+static void board_key(cui_ctx *ui, board_ctx *a, cui_key k, int mods) {
+    cui_input_key(ui, k, true, mods); cui_input_key(ui, k, false, mods);
+    run(ui, build_board, a, 2);
+}
+
+static void board_reset(board_ctx *a) {
+    memset(a, 0, sizeof *a);
+    a->rect[0] = (cui_rect){ 40, 40, 160, 0 };      /* its height follows the content */
+    a->rect[1] = (cui_rect){ 400, 60, 200, 120 };
+    a->rect[2] = (cui_rect){ 60, 320, 160, 80 };
+    a->rect[3] = (cui_rect){ 3000, 40, 160, 80 };   /* far right: out of view */
+    for (int i = 0; i < 4; i++) a->alive[i] = true;
+    int links[3][3] = { { 100, 0, 1 }, { 101, 0, 2 }, { 102, 1, 3 } };
+    memcpy(a->links, links, sizeof links);
+    a->link_n = 3;
+    a->value = 20;
+}
+
+static void test_board(void) {
+    printf("board: select, move, resize, fit height, pan, zoom, marquee, lines, delete, view culling\n");
+    cui_ctx *ui = new_ctx();
+    board_ctx a;
+    board_reset(&a);
+    run(ui, build_board, &a, 3);
+    CHECK_NEAR(a.view.zoom, 1, 0.001);
+    CHECK(a.visible[0] && a.visible[1] && a.visible[2] && !a.visible[3]);
+    /* a height of 0 follows the content: a line of text and the padding */
+    cui_rect c0 = cui_get_rect(ui, a.card[0]);
+    CHECK(c0.h > 32 && c0.h < 70 && a.rect[0].h == 0);
+    CHECK_NEAR(cui_get_rect(ui, a.card[1]).h, 120, 0.5);
+    /* click an item: selected; drag it: the rectangle moves by the pointer travel */
+    click_at(ui, build_board, &a, c0.x + 40, c0.y + 20);
+    CHECK(a.sel[0] && !a.sel[1]);
+    board_drag(ui, &a, (cui_vec2){ c0.x + 40, c0.y + 20 }, (cui_vec2){ c0.x + 90, c0.y + 50 }, 0);
+    CHECK_NEAR(a.rect[0].x, 90, 0.5);
+    CHECK_NEAR(a.rect[0].y, 70, 0.5);
+    /* the bottom right corner resizes; the left edge moves x and keeps the right edge */
+    cui_rect c1 = cui_get_rect(ui, a.card[1]);
+    board_drag(ui, &a, (cui_vec2){ c1.x + c1.w - 2, c1.y + c1.h - 2 }, (cui_vec2){ c1.x + c1.w + 38, c1.y + c1.h + 28 }, 0);
+    CHECK_NEAR(a.rect[1].w, 240, 0.5);
+    CHECK_NEAR(a.rect[1].h, 150, 0.5);
+    CHECK_NEAR(a.rect[1].x, 400, 0.5);
+    c1 = cui_get_rect(ui, a.card[1]);
+    board_drag(ui, &a, (cui_vec2){ c1.x + 2, c1.y + c1.h * 0.5f }, (cui_vec2){ c1.x + 500, c1.y + c1.h * 0.5f }, 0);
+    CHECK_NEAR(a.rect[1].w, 64, 0.5);              /* stops at the minimum width */
+    CHECK_NEAR(a.rect[1].x + a.rect[1].w, 640, 0.5);
+    CHECK_NEAR(a.rect[1].h, 150, 0.5);
+    /* resizing the side of a fitting item keeps it fitting */
+    c0 = cui_get_rect(ui, a.card[0]);
+    board_drag(ui, &a, (cui_vec2){ c0.x + c0.w - 2, c0.y + c0.h * 0.5f }, (cui_vec2){ c0.x + c0.w + 38, c0.y + c0.h * 0.5f }, 0);
+    CHECK_NEAR(a.rect[0].w, 200, 0.5);
+    CHECK(a.rect[0].h == 0);
+    /* dragging the empty canvas pans and clears the selection */
+    cui_rect br = cui_get_rect(ui, cui_make_id(ui, "map"));
+    CHECK(a.sel[0]);
+    board_drag(ui, &a, (cui_vec2){ br.x + 700, br.y + 450 }, (cui_vec2){ br.x + 640, br.y + 430 }, 0);
+    CHECK_NEAR(a.view.x, -60, 0.5);
+    CHECK_NEAR(a.view.y, -20, 0.5);
+    CHECK(!a.sel[0] && !a.sel[1]);
+    CHECK_NEAR(a.rect[0].x, 90, 0.5);             /* items stay where they are on the canvas */
+    /* Shift and drag draws a marquee that selects what it touches */
+    c0 = cui_get_rect(ui, a.card[0]);
+    board_drag(ui, &a, (cui_vec2){ c0.x - 20, c0.y - 20 }, (cui_vec2){ c0.x + 20, c0.y + 10 }, CUI_MOD_SHIFT);
+    CHECK(a.sel[0] && !a.sel[1] && !a.sel[2]);
+    CHECK_NEAR(a.view.x, -60, 0.5);
+    /* the wheel zooms around the pointer: the canvas point under it stays put */
+    a.rect[1] = (cui_rect){ 400, 60, 240, 150 };   /* room for its slider again */
+    run(ui, build_board, &a, 2);
+    cui_vec2 p = { br.x + 300, br.y + 250 };
+    float cx = (p.x - br.x - a.view.x) / a.view.zoom, cy = (p.y - br.y - a.view.y) / a.view.zoom;
+    cui_input_mouse_move(ui, p.x, p.y);
+    run(ui, build_board, &a, 1);
+    cui_input_scroll(ui, 0, 3);
+    run(ui, build_board, &a, 2);
+    CHECK(a.view.zoom > 1.3f);
+    CHECK_NEAR(br.x + a.view.x + cx * a.view.zoom, p.x, 0.5);
+    CHECK_NEAR(br.y + a.view.y + cy * a.view.zoom, p.y, 0.5);
+    /* a hosted slider works at this zoom: 90% along it */
+    cui_rect sr = a.slider;
+    float z = a.view.zoom;
+    click_at(ui, build_board, &a, sr.x + sr.w * 0.9f * z, sr.y + sr.h * 0.5f * z);
+    CHECK(a.value > 80 && a.value < 100);
+    /* keys go to the board while it or an item has focus: a click on the empty canvas gives it focus */
+    click_at(ui, build_board, &a, br.x + 760, br.y + 470);
+    board_key(ui, &a, CUI_KEY_0, 0);              /* back to 100% */
+    CHECK_NEAR(a.view.zoom, 1, 0.001);
+    /* F frames every item at 100% or less, the far one too */
+    board_key(ui, &a, CUI_KEY_F, 0);
+    CHECK(a.view.zoom < 0.5f && a.visible[3]);
+    board_key(ui, &a, CUI_KEY_0, 0);
+    /* click a line: it is selected; Delete removes it */
+    a.view.x = a.view.y = 0;
+    run(ui, build_board, &a, 2);
+    cui_rect s0 = cui_get_rect(ui, a.card[0]), s2 = cui_get_rect(ui, a.card[2]);
+    /* the straight line 101 runs between the centres of items 0 and 2: a point on it halfway down the gap */
+    cui_vec2 m0 = center(s0), m2 = center(s2);
+    float ly = (s0.y + s0.h + s2.y) * 0.5f;
+    float lx = m0.x + (m2.x - m0.x) * (ly - m0.y) / (m2.y - m0.y);
+    click_at(ui, build_board, &a, lx, ly);
+    CHECK(a.link_sel);
+    CHECK(!a.sel[0] && !a.sel[2]);
+    board_key(ui, &a, CUI_KEY_DELETE, 0);
+    CHECK(a.removed == 1 && a.last_removed == 101 && a.link_n == 2 && a.deleted == 0);
+    /* Delete on an item removes it and the lines that touch it */
+    s0 = cui_get_rect(ui, a.card[0]);
+    click_at(ui, build_board, &a, s0.x + 30, s0.y + 10);
+    board_key(ui, &a, CUI_KEY_DELETE, 0);
+    CHECK(a.deleted == 1 && a.last_deleted == 0 && !a.alive[0]);
+    CHECK(a.removed == 2 && a.last_removed == 100 && a.link_n == 1);
+    cui_destroy(ui);
+}
+
+/* review fixes ---------------------------------------------------------- */
+
+typedef struct {
+    cui_node_view view; cui_rect r[5]; bool alive[5], lock2, read_only, dialog, minimap, extra_link;
+    float min_zoom, max_zoom, snap, wide;
+    int deleted[8], del_n, removed[8], rm_n;
+    bool sel[5], link_sel;
+} board_rev_ctx;
+
+static void build_board_review(cui_ctx *ui, void *user) {
+    board_rev_ctx *c = user;
+    if (cui_board_begin(ui, "rev", &c->view, .height = CUI_PX(400), .min_zoom = c->min_zoom, .max_zoom = c->max_zoom,
+                        .snap = c->snap, .read_only = c->read_only, .minimap = c->minimap)) {
+        int id;
+        while (cui_board_item_deleted(ui, &id)) { c->deleted[c->del_n++ & 7] = id; if (id >= 0 && id < 5) c->alive[id] = false; }
+        while (cui_board_link_removed(ui, &id)) c->removed[c->rm_n++ & 7] = id;
+        for (int i = 1; i < 5; i++) {
+            if (!c->alive[i]) continue;
+            cui_board_item(ui, i, &c->r[i], .locked = i == 2 && c->lock2) { cui_text(ui, "x"); }
+            c->sel[i] = cui_board_selected(ui, i);
+        }
+        c->link_sel = cui_board_link(ui, 12, 1, 2, .path = CUI_BOARD_STRAIGHT, .width = c->wide);
+        if (c->extra_link) cui_board_link(ui, 23, 2, 3);
+        cui_board_end(ui);
+    }
+    if (c->dialog) cui_dialog(ui, "Covering", &c->dialog) { cui_text(ui, "On top"); }
+}
+
+static void board_review_reset(board_rev_ctx *c) {
+    memset(c, 0, sizeof *c);
+    c->r[1] = (cui_rect){ 40, 40, 100, 60 };
+    c->r[2] = (cui_rect){ 400, 40, 100, 60 };
+    c->r[3] = (cui_rect){ 40, 280, 100, 60 };
+    c->r[4] = (cui_rect){ 600, 300, 100, 32 };
+    for (int i = 1; i < 5; i++) c->alive[i] = true;
+}
+
+static bool board_review_has(const int *v, int n, int id) {
+    for (int i = 0; i < n && i < 8; i++) if (v[i] == id) return true;
+    return false;
+}
+
+static void test_board_review(void) {
+    printf("board: wide lines, Delete against its own frame, drops where let go, snap, zoom bounds, modal, read only, minimap, tiny items\n");
+    board_rev_ctx c;
+    cui_ctx *ui = new_ctx();
+    board_review_reset(&c);
+    run(ui, build_board_review, &c, 3);
+    cui_rect br = cui_get_rect(ui, cui_make_id(ui, "rev"));
+    float ox = br.x, oy = br.y;
+    /* a line is picked within its painted stroke: 7 points off a 12-point line, not off a thin one */
+    click_at(ui, build_board_review, &c, ox + 270, oy + 77);
+    CHECK(!c.link_sel);
+    c.wide = 12;
+    run(ui, build_board_review, &c, 2);
+    click_at(ui, build_board_review, &c, ox + 270, oy + 77);
+    CHECK(c.link_sel);
+    /* an item locked in the frame Delete is pressed in stays, with its line */
+    click_at(ui, build_board_review, &c, ox + 450, oy + 60);
+    CHECK(c.sel[2]);
+    c.lock2 = true;
+    key(ui, build_board_review, &c, CUI_KEY_DELETE, 0);
+    run(ui, build_board_review, &c, 2);
+    CHECK(c.del_n == 0 && c.rm_n == 0 && c.alive[2]);
+    /* unlocked again it goes, and a line added in the Delete frame goes with it */
+    c.lock2 = false;
+    run(ui, build_board_review, &c, 2);
+    click_at(ui, build_board_review, &c, ox + 450, oy + 60);
+    c.extra_link = true;
+    key(ui, build_board_review, &c, CUI_KEY_DELETE, 0);
+    run(ui, build_board_review, &c, 2);
+    CHECK(c.del_n == 1 && c.deleted[0] == 2 && !c.alive[2]);
+    CHECK(c.rm_n == 2 && board_review_has(c.removed, c.rm_n, 12) && board_review_has(c.removed, c.rm_n, 23));
+    /* a drag ends where the button was let go, even if the pointer moved on before the next frame */
+    cui_input_mouse_move(ui, ox + 90, oy + 60);
+    run(ui, build_board_review, &c, 1);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+    run(ui, build_board_review, &c, 1);
+    cui_input_mouse_move(ui, ox + 105, oy + 60);
+    run(ui, build_board_review, &c, 1);
+    cui_input_mouse_move(ui, ox + 120, oy + 60);
+    run(ui, build_board_review, &c, 1);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+    cui_input_mouse_move(ui, ox + 220, oy + 160);
+    run(ui, build_board_review, &c, 2);
+    CHECK_NEAR(c.r[1].x, 70, 0.5);
+    CHECK_NEAR(c.r[1].y, 40, 0.5);
+    /* read only ends a resize under way: what the pointer does then is not applied later */
+    float right = ox + 70 + 100;   /* item 1 now spans 70..170 */
+    cui_input_mouse_move(ui, right - 2, oy + 70);
+    run(ui, build_board_review, &c, 1);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+    run(ui, build_board_review, &c, 1);
+    cui_input_mouse_move(ui, right + 18, oy + 70);
+    run(ui, build_board_review, &c, 1);
+    CHECK_NEAR(c.r[1].w, 120, 0.5);
+    c.read_only = true;
+    cui_input_mouse_move(ui, right + 38, oy + 70);
+    run(ui, build_board_review, &c, 1);
+    c.read_only = false;
+    cui_input_mouse_move(ui, right + 58, oy + 70);
+    run(ui, build_board_review, &c, 1);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+    run(ui, build_board_review, &c, 2);
+    CHECK_NEAR(c.r[1].w, 120, 0.5);
+    /* Delete does nothing to a board a modal dialog covers */
+    click_at(ui, build_board_review, &c, ox + 100, oy + 60);
+    CHECK(c.sel[1]);
+    c.dialog = true;
+    run(ui, build_board_review, &c, 4);
+    key(ui, build_board_review, &c, CUI_KEY_DELETE, 0);
+    run(ui, build_board_review, &c, 2);
+    CHECK(c.alive[1] && c.del_n == 1);
+    cui_destroy(ui);
+
+    /* a dropped edge lands on the grid, on the next point that keeps the minimum size */
+    ui = new_ctx();
+    board_review_reset(&c);
+    c.snap = 20;
+    run(ui, build_board_review, &c, 3);
+    cui_input_mouse_move(ui, ox + 138, oy + 70);
+    run(ui, build_board_review, &c, 1);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+    run(ui, build_board_review, &c, 1);
+    cui_input_mouse_move(ui, ox + 60, oy + 70);
+    run(ui, build_board_review, &c, 1);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+    run(ui, build_board_review, &c, 2);
+    CHECK_NEAR(c.r[1].x, 40, 0.001);
+    CHECK_NEAR(c.r[1].w, 80, 0.001);   /* 40 + 64 is 104: the next grid point is 120 */
+    cui_destroy(ui);
+
+    /* equal zoom bounds hold: + does not leave them */
+    ui = new_ctx();
+    board_review_reset(&c);
+    c.min_zoom = c.max_zoom = 1;
+    run(ui, build_board_review, &c, 3);
+    click_at(ui, build_board_review, &c, ox + 700, oy + 200);
+    key(ui, build_board_review, &c, CUI_KEY_EQUAL, 0);
+    CHECK_NEAR(c.view.zoom, 1, 0.0001);
+    cui_destroy(ui);
+
+    /* a click on the minimap moves the view there, without a drag */
+    ui = new_ctx();
+    board_review_reset(&c);
+    c.minimap = true;
+    run(ui, build_board_review, &c, 4);
+    float vx = c.view.x, vy = c.view.y;
+    click_at(ui, build_board_review, &c, ox + br.w - 12 - 160, oy + br.h - 12 - 100);
+    CHECK(c.view.x != vx || c.view.y != vy);
+    cui_destroy(ui);
+
+    /* far zoomed out a small item is narrower than two resize zones: the edge nearer the pointer moves */
+    ui = new_ctx();
+    board_review_reset(&c);
+    c.view.zoom = 0.1f;
+    run(ui, build_board_review, &c, 3);
+    float bottom = oy + 300 * 0.1f + 32 * 0.1f;   /* item 4: 3.2 points tall */
+    cui_input_mouse_move(ui, ox + 600 * 0.1f + 5, bottom - 0.5f);
+    run(ui, build_board_review, &c, 1);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+    run(ui, build_board_review, &c, 1);
+    cui_input_mouse_move(ui, ox + 600 * 0.1f + 5, bottom + 10);
+    run(ui, build_board_review, &c, 1);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+    run(ui, build_board_review, &c, 2);
+    CHECK_NEAR(c.r[4].y, 300, 0.001);
+    CHECK(c.r[4].h > 100);
+    cui_destroy(ui);
+}
+
+typedef struct { cui_node_view view; cui_rect a, b; cui_board_path path; cui_board_dash dash; bool sel, no_caps; } board_line_ctx;
+
+static void build_board_line(cui_ctx *ui, void *user) {
+    board_line_ctx *c = user;
+    if (cui_board_begin(ui, "lines", &c->view, .height = CUI_PX(400))) {
+        cui_board_item(ui, 1, &c->a) { cui_text(ui, "A"); }
+        cui_board_item(ui, 2, &c->b) { cui_text(ui, "B"); }
+        c->sel = cui_board_link(ui, 7, 1, 2, .path = c->path, .dash = c->dash, .end_cap = c->no_caps ? CUI_BOARD_CAP_NONE : CUI_BOARD_CAP_ARROW,
+                                .start_cap = c->no_caps ? CUI_BOARD_CAP_NONE : CUI_BOARD_CAP_DOT);
+        cui_board_end(ui);
+    }
+}
+
+/* the vertices one frame of a two-item board draws, with the line styled as given */
+static int board_line_vertices(cui_board_dash dash, bool caps, float to_x) {
+    cui_ctx *ui = new_ctx();
+    board_line_ctx c = { .a = { 40, 40, 100, 60 }, .b = { to_x, 40, 100, 60 }, .path = CUI_BOARD_STRAIGHT, .dash = dash, .no_caps = !caps };
+    run(ui, build_board_line, &c, 3);
+    int v = cui_get_draw_data(ui)->vertex_count;
+    cui_destroy(ui);
+    return v;
+}
+
+static void test_board_strokes(void) {
+    printf("board: dashes, dots and caps are drawn\n");
+    int solid = board_line_vertices(CUI_BOARD_SOLID, false, 600), dashed = board_line_vertices(CUI_BOARD_DASHED, false, 600);
+    int dotted = board_line_vertices(CUI_BOARD_DOTTED, false, 600), capped = board_line_vertices(CUI_BOARD_SOLID, true, 600);
+    CHECK(dashed > solid);           /* many short pieces instead of one */
+    CHECK(dotted > solid && dotted != dashed);
+    CHECK(capped > solid);           /* an arrowhead and a dot */
+}
+
+static void test_board_lines(void) {
+    printf("board: elbow, curved and dashed lines are picked where they run\n");
+    for (int path = 0; path < 2; path++) {
+        for (int dash = 0; dash < 3; dash++) {
+            cui_ctx *ui = new_ctx();
+            board_line_ctx c = { .a = { 40, 40, 100, 60 }, .b = { 400, 200, 100, 60 } };
+            c.path = path ? CUI_BOARD_ELBOW : CUI_BOARD_CURVE;
+            c.dash = (cui_board_dash)dash;
+            run(ui, build_board_line, &c, 3);
+            cui_rect br = cui_get_rect(ui, cui_make_id(ui, "lines"));
+            /* the elbow turns down at the middle of the gap (x 270); the curve crosses it at y 150 */
+            click_at(ui, build_board_line, &c, br.x + 270, br.y + 100);
+            CHECK(c.sel == (path == 1));
+            click_at(ui, build_board_line, &c, br.x + 300, br.y + 380);   /* empty canvas: clears it */
+            CHECK(!c.sel);
+            click_at(ui, build_board_line, &c, br.x + 270, br.y + 150);
+            CHECK(c.sel);                                                 /* both pass the middle */
+            cui_destroy(ui);
+        }
+    }
+}
+
+typedef struct { cui_node_view view; cui_rect a, b, c; char label[32]; int changed, last_changed; bool sel_plain, sel_edit; } board_label_ctx;
+
+static void build_board_labels(cui_ctx *ui, void *user) {
+    board_label_ctx *c = user;
+    if (cui_board_begin(ui, "labels", &c->view, .height = CUI_PX(400))) {
+        int id;   /* read right after cui_board_begin, as the docs say */
+        while (cui_board_label_changed(ui, &id)) { c->changed++; c->last_changed = id; }
+        cui_board_item(ui, 1, &c->a) { cui_text(ui, "A"); }
+        cui_board_item(ui, 2, &c->b) { cui_text(ui, "B"); }
+        cui_board_item(ui, 3, &c->c) { cui_text(ui, "C"); }
+        c->sel_edit = cui_board_link(ui, 7, 1, 2, .path = CUI_BOARD_STRAIGHT, .label_edit = c->label, .label_cap = sizeof c->label);
+        c->sel_plain = cui_board_link(ui, 8, 1, 3, .path = CUI_BOARD_STRAIGHT, .label = "plain");
+        cui_board_end(ui);
+    }
+}
+
+static void test_board_labels(void) {
+    printf("board: line labels, edited in place, kept and put back\n");
+    cui_ctx *ui = new_ctx();
+    board_label_ctx c = { .a = { 40, 40, 100, 60 }, .b = { 400, 40, 100, 60 }, .c = { 40, 300, 100, 60 } };
+    snprintf(c.label, sizeof c.label, "Talks to");
+    run(ui, build_board_labels, &c, 3);
+    cui_rect br = cui_get_rect(ui, cui_make_id(ui, "labels"));
+    /* a click on a plain label falls through to its line, which is selected */
+    click_at(ui, build_board_labels, &c, br.x + 90, br.y + 200);
+    CHECK(c.sel_plain && !c.sel_edit);
+    /* the editable label sits halfway along its line: a click edits it, Enter keeps it */
+    click_at(ui, build_board_labels, &c, br.x + 270, br.y + 70);
+    type(ui, build_board_labels, &c, "Calls");
+    key(ui, build_board_labels, &c, CUI_KEY_ENTER, 0);
+    run(ui, build_board_labels, &c, 2);
+    CHECK(strcmp(c.label, "Calls") == 0);
+    CHECK(c.changed == 1 && c.last_changed == 7);
+    /* Esc puts it back and reports nothing */
+    click_at(ui, build_board_labels, &c, br.x + 270, br.y + 70);
+    type(ui, build_board_labels, &c, "Ignores");
+    key(ui, build_board_labels, &c, CUI_KEY_ESCAPE, 0);
+    run(ui, build_board_labels, &c, 2);
+    CHECK(strcmp(c.label, "Calls") == 0 && c.changed == 1);
+    /* an empty label shows only while its line is selected: then a click on the line edits it */
+    c.label[0] = 0;
+    run(ui, build_board_labels, &c, 2);
+    click_at(ui, build_board_labels, &c, br.x + 300, br.y + 70);
+    CHECK(c.sel_edit);
+    run(ui, build_board_labels, &c, 2);
+    click_at(ui, build_board_labels, &c, br.x + 270, br.y + 70);
+    type(ui, build_board_labels, &c, "New");
+    key(ui, build_board_labels, &c, CUI_KEY_ENTER, 0);
+    run(ui, build_board_labels, &c, 2);
+    CHECK(strcmp(c.label, "New") == 0 && c.changed == 2);
+    cui_destroy(ui);
+}
+
+typedef struct {
+    cui_node_view view; cui_rect a, b, c; bool read_only;
+    int created, from, to, dropped, drop_from, activated, act_item; float x, y;
+} board_join_ctx;
+
+static void build_board_join(cui_ctx *ui, void *user) {
+    board_join_ctx *c = user;
+    if (cui_board_begin(ui, "join", &c->view, .height = CUI_PX(400), .read_only = c->read_only)) {
+        int f, t, id; float x, y;   /* read right after cui_board_begin, as the docs say */
+        while (cui_board_link_created(ui, &f, &t)) { c->created++; c->from = f; c->to = t; }
+        while (cui_board_link_dropped(ui, &f, &x, &y)) { c->dropped++; c->drop_from = f; c->x = x; c->y = y; }
+        while (cui_board_activated(ui, &id, &x, &y)) { c->activated++; c->act_item = id; c->x = x; c->y = y; }
+        cui_board_item(ui, 1, &c->a) { cui_text(ui, "A"); }
+        cui_board_item(ui, 2, &c->b) { cui_text(ui, "B"); }
+        cui_board_item(ui, 3, &c->c) { cui_text(ui, "C"); }
+        cui_board_link(ui, 7, 1, 2);
+        cui_board_end(ui);
+    }
+}
+
+/* hover the item so its handles show, then pull a line from a handle */
+static void board_pull(cui_ctx *ui, board_join_ctx *c, cui_vec2 inside, cui_vec2 from, cui_vec2 to) {
+    cui_input_mouse_move(ui, inside.x, inside.y);
+    run(ui, build_board_join, c, 4);
+    cui_input_mouse_move(ui, from.x, from.y);
+    run(ui, build_board_join, c, 2);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+    run(ui, build_board_join, c, 1);
+    for (int k = 1; k <= 6; k++) {
+        cui_input_mouse_move(ui, from.x + (to.x - from.x) * k / 6.0f, from.y + (to.y - from.y) * k / 6.0f);
+        run(ui, build_board_join, c, 1);
+    }
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+    run(ui, build_board_join, c, 2);
+}
+
+static void test_board_join(void) {
+    printf("board: handles join items, ask for new ones, double click and Enter activate\n");
+    cui_ctx *ui = new_ctx();
+    board_join_ctx c = { .a = { 40, 40, 100, 60 }, .b = { 400, 40, 100, 60 }, .c = { 40, 300, 100, 60 } };
+    run(ui, build_board_join, &c, 3);
+    cui_rect br = cui_get_rect(ui, cui_make_id(ui, "join"));
+    float ox = br.x, oy = br.y;   /* canvas (0, 0) at 100% */
+    /* from A's right handle onto C: a new line */
+    board_pull(ui, &c, (cui_vec2){ ox + 90, oy + 70 }, (cui_vec2){ ox + 152, oy + 70 }, (cui_vec2){ ox + 90, oy + 330 });
+    CHECK(c.created == 1 && c.from == 1 && c.to == 3);
+    /* A and B are joined already, either way round */
+    board_pull(ui, &c, (cui_vec2){ ox + 90, oy + 70 }, (cui_vec2){ ox + 152, oy + 70 }, (cui_vec2){ ox + 450, oy + 70 });
+    board_pull(ui, &c, (cui_vec2){ ox + 450, oy + 70 }, (cui_vec2){ ox + 388, oy + 70 }, (cui_vec2){ ox + 90, oy + 70 });
+    CHECK(c.created == 1);
+    /* from A's bottom handle onto the empty canvas: a place for a new item, in canvas points */
+    board_pull(ui, &c, (cui_vec2){ ox + 90, oy + 70 }, (cui_vec2){ ox + 90, oy + 112 }, (cui_vec2){ ox + 300, oy + 250 });
+    CHECK(c.dropped == 1 && c.drop_from == 1);
+    CHECK_NEAR(c.x, 300, 0.5); CHECK_NEAR(c.y, 250, 0.5);
+    CHECK(c.created == 1);
+    /* a click on a handle makes nothing */
+    board_pull(ui, &c, (cui_vec2){ ox + 90, oy + 70 }, (cui_vec2){ ox + 152, oy + 70 }, (cui_vec2){ ox + 152, oy + 70 });
+    CHECK(c.created == 1 && c.dropped == 1);
+    /* a double click on an item, then on the empty canvas */
+    click_at(ui, build_board_join, &c, ox + 70, oy + 330);
+    click_at(ui, build_board_join, &c, ox + 70, oy + 330);
+    run(ui, build_board_join, &c, 1);   /* an item reports while it is built: seen in the next frame */
+    CHECK(c.activated == 1 && c.act_item == 3);
+    click_at(ui, build_board_join, &c, ox + 600, oy + 300);
+    click_at(ui, build_board_join, &c, ox + 600, oy + 300);
+    CHECK(c.activated == 2 && c.act_item == -1);
+    CHECK_NEAR(c.x, 600, 0.5); CHECK_NEAR(c.y, 300, 0.5);
+    /* Enter on the focused item activates it at its centre */
+    click_at(ui, build_board_join, &c, ox + 450, oy + 60);
+    run(ui, build_board_join, &c, 20);   /* past the double click time */
+    key(ui, build_board_join, &c, CUI_KEY_ENTER, 0);
+    run(ui, build_board_join, &c, 1);
+    CHECK(c.activated == 3 && c.act_item == 2);
+    CHECK_NEAR(c.x, 450, 0.5); CHECK_NEAR(c.y, 70, 0.5);
+    cui_destroy(ui);
+
+    /* read only: no handles, so the same pull makes nothing */
+    ui = new_ctx();
+    memset(&c, 0, sizeof c);
+    c.a = (cui_rect){ 40, 40, 100, 60 }; c.b = (cui_rect){ 400, 40, 100, 60 }; c.c = (cui_rect){ 40, 300, 100, 60 };
+    c.read_only = true;
+    run(ui, build_board_join, &c, 3);
+    board_pull(ui, &c, (cui_vec2){ ox + 90, oy + 70 }, (cui_vec2){ ox + 152, oy + 70 }, (cui_vec2){ ox + 90, oy + 330 });
+    CHECK(c.created == 0 && c.dropped == 0);
+    cui_destroy(ui);
+}
+
+typedef struct {
+    cui_node_view view; cui_rect a, b, c, far; bool with_menu, menu_open, sel[5];
+    cui_board_target t; int chosen;
+} board_menu_ctx;
+
+static void build_board_menu(cui_ctx *ui, void *user) {
+    board_menu_ctx *c = user;
+    if (cui_board_begin(ui, "menu", &c->view, .height = CUI_PX(400))) {
+        cui_board_item(ui, 1, &c->a) { cui_text(ui, "A"); }
+        cui_board_item(ui, 2, &c->b) { cui_text(ui, "B"); }
+        cui_board_item(ui, 3, &c->c) { cui_text(ui, "C"); }
+        cui_board_item(ui, 4, &c->far) { cui_text(ui, "Far"); }
+        for (int i = 1; i <= 4; i++) c->sel[i] = cui_board_selected(ui, i);
+        cui_board_link(ui, 12, 1, 2, .path = CUI_BOARD_STRAIGHT);
+        cui_board_link(ui, 13, 1, 3);
+        cui_board_link(ui, 24, 2, 4);
+        cui_board_end(ui);
+    }
+    c->menu_open = false;
+    if (c->with_menu) cui_board_menu(ui, "menu", &c->t) {
+        c->menu_open = true;
+        if (cui_menu_item(ui, "Remove")) c->chosen++;
+    }
+}
+
+static void board_right_click(cui_ctx *ui, board_menu_ctx *c, float x, float y) {
+    cui_input_mouse_move(ui, x, y);
+    run(ui, build_board_menu, c, 1);
+    cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, true);
+    run(ui, build_board_menu, c, 1);
+    cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, false);
+    run(ui, build_board_menu, c, 3);
+}
+
+static void test_board_menu(void) {
+    printf("board: context menu on items, lines and the canvas; Alt and arrows along lines\n");
+    cui_ctx *ui = new_ctx();
+    board_menu_ctx c = { .a = { 40, 40, 100, 60 }, .b = { 400, 40, 100, 60 }, .c = { 40, 300, 100, 60 }, .far = { 1400, 40, 100, 60 } };
+    run(ui, build_board_menu, &c, 3);
+    cui_rect br = cui_get_rect(ui, cui_make_id(ui, "menu"));
+    float ox = br.x, oy = br.y;
+    /* with no menu built, a right click opens none */
+    board_right_click(ui, &c, ox + 70, oy + 60);
+    CHECK(!c.menu_open);
+    c.with_menu = true;
+    run(ui, build_board_menu, &c, 2);
+    /* on an item: the menu is for it, and it is selected */
+    board_right_click(ui, &c, ox + 70, oy + 60);
+    CHECK(c.menu_open && c.t.item == 1 && c.t.link == -1 && c.sel[1]);
+    CHECK_NEAR(c.t.x, 70, 0.5); CHECK_NEAR(c.t.y, 60, 0.5);
+    key(ui, build_board_menu, &c, CUI_KEY_ESCAPE, 0);
+    run(ui, build_board_menu, &c, 2);
+    CHECK(!c.menu_open);
+    /* on a line */
+    board_right_click(ui, &c, ox + 270, oy + 70);
+    CHECK(c.menu_open && c.t.item == -1 && c.t.link == 12);
+    key(ui, build_board_menu, &c, CUI_KEY_ESCAPE, 0);
+    run(ui, build_board_menu, &c, 2);
+    /* on the empty canvas, and an item of the menu chosen */
+    board_right_click(ui, &c, ox + 600, oy + 300);
+    CHECK(c.menu_open && c.t.item == -1 && c.t.link == -1);
+    CHECK_NEAR(c.t.x, 600, 0.5); CHECK_NEAR(c.t.y, 300, 0.5);
+    key(ui, build_board_menu, &c, CUI_KEY_DOWN, 0);
+    key(ui, build_board_menu, &c, CUI_KEY_ENTER, 0);
+    run(ui, build_board_menu, &c, 2);
+    CHECK(c.chosen == 1 && !c.menu_open);
+    /* Alt and an arrow go along the lines from the selected item: right to B, down from A to C */
+    click_at(ui, build_board_menu, &c, ox + 70, oy + 60);
+    CHECK(c.sel[1]);
+    key(ui, build_board_menu, &c, CUI_KEY_RIGHT, CUI_MOD_ALT);
+    CHECK(c.sel[2] && !c.sel[1]);
+    CHECK_NEAR(c.b.x, 400, 0.001);   /* nothing moved */
+    key(ui, build_board_menu, &c, CUI_KEY_LEFT, CUI_MOD_ALT);
+    key(ui, build_board_menu, &c, CUI_KEY_DOWN, CUI_MOD_ALT);
+    CHECK(c.sel[3] && !c.sel[1]);
+    key(ui, build_board_menu, &c, CUI_KEY_LEFT, CUI_MOD_ALT);   /* nothing joined that way: it stays */
+    CHECK(c.sel[3]);
+    /* going to an item out of view brings it into view */
+    key(ui, build_board_menu, &c, CUI_KEY_UP, CUI_MOD_ALT);
+    key(ui, build_board_menu, &c, CUI_KEY_RIGHT, CUI_MOD_ALT);
+    key(ui, build_board_menu, &c, CUI_KEY_RIGHT, CUI_MOD_ALT);
+    CHECK(c.sel[4]);
+    CHECK(c.view.x < -900);
+    /* Shift+F10 opens the menu for the selected item */
+    key(ui, build_board_menu, &c, CUI_KEY_F10, CUI_MOD_SHIFT);
+    run(ui, build_board_menu, &c, 2);
+    CHECK(c.menu_open && c.t.item == 4);
+    cui_destroy(ui);
+}
+
+static void test_board_modes(void) {
+    printf("board: read only, locked, snap, drag_selects\n");
+    cui_ctx *ui = new_ctx();
+    board_ctx a;
+    board_reset(&a);
+    a.read_only = true;
+    run(ui, build_board, &a, 3);
+    cui_rect c2 = cui_get_rect(ui, a.card[2]);
+    board_drag(ui, &a, (cui_vec2){ c2.x + 30, c2.y + 20 }, (cui_vec2){ c2.x + 130, c2.y + 60 }, 0);
+    CHECK(a.sel[2]);                               /* it selects, */
+    CHECK_NEAR(a.rect[2].x, 60, 0.001);            /* but nothing moves */
+    board_key(ui, &a, CUI_KEY_DELETE, 0);
+    CHECK(a.deleted == 0 && a.alive[2]);
+    cui_destroy(ui);
+
+    ui = new_ctx();
+    board_reset(&a);
+    a.locked3 = true;
+    a.rect[3] = (cui_rect){ 300, 320, 160, 80 };
+    a.snap = 20;
+    run(ui, build_board, &a, 3);
+    /* a drop lands on the grid */
+    c2 = cui_get_rect(ui, a.card[2]);
+    board_drag(ui, &a, (cui_vec2){ c2.x + 30, c2.y + 20 }, (cui_vec2){ c2.x + 63, c2.y + 47 }, 0);
+    CHECK_NEAR(a.rect[2].x, 100, 0.001);
+    CHECK_NEAR(a.rect[2].y, 340, 0.001);
+    /* a locked item selects but does not move, resize or delete */
+    cui_rect c3 = cui_get_rect(ui, a.card[3]);
+    board_drag(ui, &a, (cui_vec2){ c3.x + 30, c3.y + 20 }, (cui_vec2){ c3.x + 90, c3.y + 60 }, 0);
+    CHECK(a.sel[3]);
+    CHECK_NEAR(a.rect[3].x, 300, 0.001);
+    board_drag(ui, &a, (cui_vec2){ c3.x + c3.w - 2, c3.y + 30 }, (cui_vec2){ c3.x + c3.w + 60, c3.y + 30 }, 0);
+    CHECK_NEAR(a.rect[3].w, 160, 0.001);
+    board_key(ui, &a, CUI_KEY_DELETE, 0);
+    CHECK(a.deleted == 0 && a.alive[3]);
+    cui_destroy(ui);
+
+    /* .drag_selects: a plain drag draws the marquee, Shift and drag pans */
+    ui = new_ctx();
+    board_reset(&a);
+    a.drag_selects = true;
+    run(ui, build_board, &a, 3);
+    cui_rect c0 = cui_get_rect(ui, a.card[0]);
+    board_drag(ui, &a, (cui_vec2){ c0.x - 20, c0.y - 20 }, (cui_vec2){ c0.x + 20, c0.y + 10 }, 0);
+    CHECK(a.sel[0] && a.view.x == 0);
+    cui_rect br = cui_get_rect(ui, cui_make_id(ui, "map"));
+    board_drag(ui, &a, (cui_vec2){ br.x + 700, br.y + 450 }, (cui_vec2){ br.x + 660, br.y + 450 }, CUI_MOD_SHIFT);
+    CHECK_NEAR(a.view.x, -40, 0.5);
     cui_destroy(ui);
 }
 
@@ -7236,7 +8966,7 @@ typedef struct {
     cui_curve_key keys[4][16]; bool sel[4][16];
     cui_timeline_clip clips[4];
     cui_timeline_track *big; int big_n;
-    float time, in, out, width;
+    float time, in, out, width, origin;
     bool range, toggles, free_drag;
     cui_timeline_view view;
     int cur_t, cur_k;
@@ -7248,7 +8978,7 @@ typedef struct {
 static void build_tl(cui_ctx *ui, void *u) {
     tl_ctx *a = u;
     cui_column(ui, .pad = 20) {
-        a->r = cui_timeline_editor(ui, "tl", a->big ? a->big : a->tr, a->big ? a->big_n : a->n, &a->time, .end = 4, .fps = 24,
+        a->r = cui_timeline_editor(ui, "tl", a->big ? a->big : a->tr, a->big ? a->big_n : a->n, &a->time, .start = a->origin, .end = a->origin + 4, .fps = 24,
                                    .view = &a->view, .current_track = &a->cur_t, .current_key = &a->cur_k, .width = CUI_PX(a->width),
                                    .in = a->range ? &a->in : NULL, .out = a->range ? &a->out : NULL, .toggles = a->toggles,
                                    .free_drag = a->free_drag);
@@ -7320,6 +9050,105 @@ static void test_disabled_timeline_wheel(void) {
     cui_input_scroll(ui, 0, 2);
     run(ui, build_tl, &a, 1);
     CHECK(a.view.end - a.view.start < 4);
+    cui_destroy(ui);
+}
+
+/* Given a zoomed editor with more tracks than fit, place the pointer, then send one gesture. */
+static void tl_wheel_at(cui_ctx *ui, tl_ctx *a, float x, float y, int mods, float dx, float dy) {
+    a->view = (cui_timeline_view){ 1, 3, 40 };
+    cui_input_mouse_move(ui, x, y);
+    tl_mods(ui, mods);
+    run(ui, build_tl, a, 1);
+    cui_input_scroll(ui, dx, dy);
+    run(ui, build_tl, a, 1);
+    tl_mods(ui, 0);
+}
+
+static void test_timeline_wheel_regions(void) {
+    printf("timeline: overflowing tracks, ruler zoom and gutter gestures\n");
+    cui_ctx *ui = new_ctx();
+    tl_ctx a;
+    tl_setup(&a);
+    cui_timeline_track tracks[24] = { 0 };
+    a.big = tracks; a.big_n = 24;
+    run(ui, build_tl, &a, 3);
+    tl_map m = tl_map_of(ui, &a);
+    float x = m.px + 0.75f * m.pw, body_y = m.by + 70, gutter = m.rx + 40;
+    /* When an almost vertical wheel crosses the body, then only rows move. */
+    tl_wheel_at(ui, &a, x, body_y, 0, 0.2f, -1);
+    CHECK(a.view.scroll == 80 && a.view.start == 1 && a.view.end == 3);
+    /* When the same gesture crosses the time ruler, then zoom around the displayed time. */
+    tl_wheel_at(ui, &a, x, m.ry + 14, 0, -0.2f, 1);
+    double z = 2 / 1.12;
+    CHECK_NEAR(a.view.end - a.view.start, z, 1e-5);
+    CHECK_NEAR(a.view.start + 0.75 * z, 2.5, 1e-5);
+    CHECK(a.view.scroll == 40 && !a.r.time_changed);
+    /* When Ctrl+Shift+wheel crosses the gutter, then zoom wins, anchored at the left edge. */
+    tl_wheel_at(ui, &a, gutter, body_y, CUI_MOD_CTRL | CUI_MOD_SHIFT, -0.1f, 1);
+    CHECK_NEAR(a.view.start, 1, 1e-5);
+    CHECK_NEAR(a.view.end, 1 + z, 1e-5);
+    CHECK(a.view.scroll == 40);
+    /* When Shift is held in the gutter, then pan by dy, ignoring small sideways jitter. */
+    tl_wheel_at(ui, &a, gutter, body_y, CUI_MOD_SHIFT, 0.1f, -1);
+    CHECK_NEAR(a.view.start, 1 + 80 / m.pw, 1e-5);
+    CHECK_NEAR(a.view.end - a.view.start, 2, 1e-5);
+    CHECK(a.view.scroll == 40);
+    /* When Shift is held on a horizontal gesture, a little vertical drift cannot reverse the pan. */
+    tl_wheel_at(ui, &a, gutter, body_y, CUI_MOD_SHIFT, -1, 0.1f);
+    CHECK_NEAR(a.view.start, 1 + 80 / m.pw, 1e-5);
+    CHECK_NEAR(a.view.end - a.view.start, 2, 1e-5);
+    CHECK(a.view.scroll == 40);
+    /* When horizontal motion dominates, then pan by dx even over the ruler. */
+    tl_wheel_at(ui, &a, x, m.ry + 14, 0, -1, 0.2f);
+    CHECK_NEAR(a.view.start, 1 + 80 / m.pw, 1e-5);
+    CHECK_NEAR(a.view.end - a.view.start, 2, 1e-5);
+    CHECK(a.view.scroll == 40);
+    /* Given times where adjacent floats are a second apart, a wheel burst must not collapse
+     * the interval to zero and refit the sequence. Another notch at the limit must not pan. */
+    a.big = NULL; a.n = 0; a.origin = a.time = 8388608.0f;
+    a.view = (cui_timeline_view){ a.origin, a.origin + 4, 0 };
+    cui_input_mouse_move(ui, m.px + 0.5f * m.pw, m.ry + 14);
+    run(ui, build_tl, &a, 2);
+    cui_input_scroll(ui, 0, 500);
+    run(ui, build_tl, &a, 1);
+    CHECK(a.view.end - a.view.start == 1);
+    float limit = a.view.start;
+    cui_input_scroll(ui, 0, 500);
+    run(ui, build_tl, &a, 1);
+    CHECK(a.view.start == limit && a.view.end == limit + 1);
+    cui_destroy(ui);
+}
+
+typedef struct { cui_node_view host; float x, y, time; cui_id timeline; cui_timeline_view view; } tl_hosted;
+static void build_hosted_timeline(cui_ctx *ui, void *u) {
+    tl_hosted *a = u;
+    if (cui_node_editor_begin(ui, "editor", &a->host, .height = CUI_PX(480))) {
+        cui_node_begin(ui, 1, &a->x, &a->y, "Tracks", .width = 340);
+        cui_node_content(ui) {
+            cui_timeline_editor(ui, "tracks", NULL, 0, &a->time, .view = &a->view, .end = 4, .width = CUI_PX(300));
+            a->timeline = cui_last_id(ui);
+        }
+        cui_node_end(ui);
+        cui_node_editor_end(ui);
+    }
+}
+
+static void test_hosted_timeline_wheel(void) {
+    /* Given an enlarged timeline with a narrow (40 point) track list, */
+    cui_ctx *ui = new_ctx();
+    tl_hosted a = { .host = { .zoom = 1.5f }, .x = 20, .y = 20 };
+    run(ui, build_hosted_timeline, &a, 4);
+    cui_rect r = cui_get_rect(ui, a.timeline);
+    CHECK(r.w == 300);
+    /* When wheeling three quarters along the painted ruler, beyond its unscaled box, */
+    cui_input_mouse_move(ui, r.x + 1.5f * (50 + (r.w - 60) * 0.75f), r.y + 1.5f * 14);
+    run(ui, build_hosted_timeline, &a, 1);
+    cui_input_scroll(ui, 0, 1);
+    run(ui, build_hosted_timeline, &a, 1);
+    /* Then only the child zooms, with the same time still under the pointer. */
+    CHECK(a.host.zoom == 1.5f);
+    CHECK_NEAR(a.view.end - a.view.start, 4 / 1.12, 1e-4);
+    CHECK_NEAR(a.view.start + 0.75 * (a.view.end - a.view.start), 3, 1e-4);
     cui_destroy(ui);
 }
 
@@ -8104,6 +9933,41 @@ static void build_viz(cui_ctx *ui, void *u) {
     if (r >= 0) a->hit = r;
 }
 
+/** Build one chart whose values sit where one is below the float spacing. */
+static void build_large_range(cui_ctx *ui, void *u) {
+    const int *kind = u;
+    /* 10000001024 is the next float after 1e10 */
+    static const float flat[] = { 1e10f, 1e10f, 1e10f };
+    static const float close_by[] = { 1e10f, 10000001024.0f, 1e10f };
+    static const cui_candle candles[] = { { 1e10f, 1e10f, 1e10f, 1e10f, 10 }, { 1e10f, 1e10f, 1e10f, 1e10f, 20 } };
+    cui_series flat_s = { "flat", flat, 3, { 0 } }, close_s = { "close", close_by, 3, { 0 } };
+    cui_column(ui, .pad = 20, .width = CUI_FILL) {
+        switch (*kind) {
+        case 0: cui_line_chart(ui, "flat", &flat_s, 1, .height = 160); break;
+        case 1: cui_line_chart(ui, "close", &close_s, 1, .height = 160); break;
+        case 2: cui_sparkline(ui, flat, 3, CUI_PX(120), 32, CUI_RGB(0x3366cc)); break;
+        case 3: cui_candlestick(ui, "candles", candles, 2, .height = 200); break;
+        }
+    }
+}
+
+/** Automatic ranges at large magnitudes: a constant still gets a span, and axis ticks still advance. */
+static void test_large_chart_ranges(void) {
+    printf("charts: automatic ranges a float cannot widen by one\n");
+    for (int kind = 0; kind < 4; kind++) {
+        cui_ctx *ui = new_ctx();
+        run(ui, build_large_range, &kind, 2);
+        const cui_draw_data *dd = cui_get_draw_data(ui);
+        int invalid = 0;
+        for (int v = 0; v < dd->vertex_count; v++)
+            if (!isfinite(dd->vertices[v].x) || !isfinite(dd->vertices[v].y)) invalid++;
+        CHECK(dd->vertex_count > 0);
+        CHECK(invalid == 0);
+        if (invalid) printf("    chart %d: %d of %d vertices are not finite\n", kind, invalid, dd->vertex_count);
+        cui_destroy(ui);
+    }
+}
+
 static void test_viz(void) {
     printf("more charts: hit testing for every chart, empty and degenerate data\n");
     cui_ctx *ui = new_ctx();
@@ -8444,6 +10308,67 @@ static void test_doc_tabs_overflow_menu(void) {
         CHECK(d.sel == 2);
     }
     cui_destroy(ui);
+}
+
+typedef struct { int index; bool hidden, collapsed; } tabs_reveal_ctx;
+
+/** A narrow underline strip whose four captions are wider than the strip, unless it is hidden. */
+static void build_tabs_reveal(cui_ctx *ui, void *user) {
+    static const char *const items[] = { "Account settings", "Notification preferences", "Billing and invoices",
+                                         "Connected applications" };
+    tabs_reveal_ctx *t = user;
+    cui_column(ui, .pad = t->collapsed ? 0 : 10, .width = CUI_PX(t->collapsed ? 0 : 220)) {
+        if (!t->hidden) cui_tabs(ui, "tabs", items, 4, &t->index);
+    }
+}
+
+/** Draw one frame, then only while CUI asks for frames, as an event driven app does, and hash the result. */
+static uint32_t settled_tabs_hash(cui_ctx *ui, tabs_reveal_ctx *t) {
+    run(ui, build_tabs_reveal, t, 1);
+    for (int i = 0; i < 60 && cui_needs_redraw(ui); i++) run(ui, build_tabs_reveal, t, 1);
+    return frame_hash(ui);
+}
+
+/** A tab selected before the strip's first layout scrolls into view like one selected later,
+ * also when the strip first appears or gets its width in a window that has already settled. */
+static void test_tabs_initial_reveal(void) {
+    printf("tabs: the initial selection scrolls into view without input\n");
+    cui_ctx *ui = new_ctx();
+    cui_set_viewport(ui, 320, 80, 1);
+    tabs_reveal_ctx t = { 3, false, false };
+    uint32_t initial = settled_tabs_hash(ui, &t);
+    cui_destroy(ui);
+
+    ui = new_ctx();
+    cui_set_viewport(ui, 320, 80, 1);
+    t = (tabs_reveal_ctx){ 0, false, false };
+    uint32_t first = settled_tabs_hash(ui, &t);
+    t.index = 3;
+    uint32_t later = settled_tabs_hash(ui, &t);
+    cui_destroy(ui);
+    CHECK(first != later);
+    CHECK(initial == later);
+
+    ui = new_ctx();
+    cui_set_viewport(ui, 320, 80, 1);
+    t = (tabs_reveal_ctx){ 3, true, false };
+    settled_tabs_hash(ui, &t);
+    CHECK(!cui_needs_redraw(ui));
+    t.hidden = false;   /* the app shows the strip, as after a state change without input */
+    uint32_t appeared = settled_tabs_hash(ui, &t);
+    cui_destroy(ui);
+    CHECK(appeared == later);
+
+    /* A strip with no width does not ask for frames, and reveals its tab once it gets a width. */
+    ui = new_ctx();
+    cui_set_viewport(ui, 320, 80, 1);
+    t = (tabs_reveal_ctx){ 3, false, true };
+    settled_tabs_hash(ui, &t);
+    CHECK(!cui_needs_redraw(ui));
+    t.collapsed = false;
+    uint32_t widened = settled_tabs_hash(ui, &t);
+    cui_destroy(ui);
+    CHECK(widened == later);
 }
 
 /** Four tabs make it possible to distinguish a single step from a cascade. */
@@ -10279,6 +12204,72 @@ static void test_disabled_flame_wheel(void) {
     cui_input_scroll(ui, 0, 2);
     run(ui, build_flame, &f, 1);
     CHECK(f.view.end - f.view.start < 10);
+    cui_destroy(ui);
+}
+
+/** Plain vertical wheel scrolls overflowing rows; Ctrl+wheel zooms and Shift+wheel pans. */
+static void test_flame_wheel_vertical_scroll(void) {
+    printf("flame graph: vertical wheel scrolls overflowing rows, Ctrl+wheel zooms\n");
+    cui_flame_span deep[30];
+    for (int i = 0; i < 30; i++) deep[i] = (cui_flame_span){ "row", 0, 10, i, 0 };
+    cui_ctx *ui = new_ctx();
+    flame_ctx f = { .s = deep, .n = 30, .sel = -1, .height = 200 };
+    run(ui, build_flame, &f, 3);
+    cui_vec2 at = center(rect_of(ui, f.id));
+    cui_input_mouse_move(ui, at.x, at.y);
+    run(ui, build_flame, &f, 1);
+    /* Given overflowing rows, when a vertical gesture has slight dx jitter, then only rows move. */
+    cui_input_scroll(ui, 0.1f, -1);
+    run(ui, build_flame, &f, 1);
+    CHECK_NEAR(f.view.scroll, 60.0f, 1e-3f);
+    CHECK_NEAR(f.view.start, 0, 1e-12);
+    CHECK_NEAR(f.view.end, 10, 1e-12);
+    CHECK(f.last.view_changed);
+    /* plain wheel up scrolls back and clamps at 0 */
+    cui_input_scroll(ui, 0, 2);
+    run(ui, build_flame, &f, 1);
+    CHECK_NEAR(f.view.scroll, 0.0f, 1e-3f);
+    /* Ctrl+wheel zooms horizontally around the pointer without scrolling vertically */
+    cui_input_key(ui, CUI_KEY_NONE, true, CUI_MOD_CTRL);
+    cui_input_scroll(ui, 0.1f, 3);
+    run(ui, build_flame, &f, 1);
+    cui_input_key(ui, CUI_KEY_NONE, false, 0);
+    run(ui, build_flame, &f, 1);
+    double range = f.view.end - f.view.start;
+    CHECK_NEAR(range, 10.0 / pow(1.12, 3), 1e-9);
+    CHECK_NEAR(f.view.scroll, 0.0f, 1e-3f);
+    /* Shift+wheel pans horizontally without scrolling vertically */
+    double s0 = f.view.start;
+    cui_input_key(ui, CUI_KEY_NONE, true, CUI_MOD_SHIFT);
+    cui_input_scroll(ui, 0.1f, -1);
+    run(ui, build_flame, &f, 1);
+    cui_input_key(ui, CUI_KEY_NONE, false, 0);
+    run(ui, build_flame, &f, 1);
+    CHECK(f.view.start > s0);
+    CHECK_NEAR(f.view.end - f.view.start, range, 1e-12);
+    CHECK_NEAR(f.view.scroll, 0.0f, 1e-3f);
+    /* Given overflowing rows, when wheeling on the top time ruler, then zoom at the pointer. */
+    cui_rect r = rect_of(ui, f.id);
+    cui_input_mouse_move(ui, at.x, r.y + 5);
+    run(ui, build_flame, &f, 1);
+    double mid = (f.view.start + f.view.end) * 0.5;
+    cui_input_scroll(ui, 0, 2);
+    run(ui, build_flame, &f, 1);
+    CHECK_NEAR(f.view.end - f.view.start, range / pow(1.12, 2), 1e-9);
+    CHECK_NEAR((f.view.start + f.view.end) * 0.5, mid, 1e-9);
+    CHECK_NEAR(f.view.scroll, 0, 1e-3f);
+    /* Given spans at an absolute timestamp, a sub-ULP zoom stops at adjacent timestamps. */
+    const double epoch = 2000000000.0;
+    for (int i = 0; i < 30; i++) { deep[i].start = epoch; deep[i].end = epoch + 10; }
+    f.view = (cui_flame_view){ .start = epoch, .end = epoch + 10 };
+    run(ui, build_flame, &f, 2);
+    cui_input_scroll(ui, 0, 500);
+    run(ui, build_flame, &f, 1);
+    CHECK(f.view.end == nextafter(f.view.start, epoch + 10));
+    double limit = f.view.start;
+    cui_input_scroll(ui, 0, 500);
+    run(ui, build_flame, &f, 1);
+    CHECK(f.view.start == limit && f.view.end == nextafter(limit, epoch + 10));
     cui_destroy(ui);
 }
 
@@ -15196,6 +17187,237 @@ static void test_emoji_fit(void) {
     }
 }
 
+static int g_touch_hook_seen;
+static bool touch_hook(cui_ctx *ui, const cui_input_event *e, void *u) {
+    (void)ui; (void)u;
+    if (e->kind == CUI_INPUT_TOUCH || e->kind == CUI_INPUT_TOUCH_MOVE) g_touch_hook_seen++;
+    return false;
+}
+
+/* consuming hook that records the sequence of touch events it is offered */
+typedef struct { int kinds[8]; int count; } touch_capture;
+static bool touch_consume_hook(cui_ctx *ui, const cui_input_event *e, void *user) {
+    (void)ui;
+    touch_capture *c = user;
+    if (c->count < 8) c->kinds[c->count++] = e->kind;
+    return true;
+}
+
+/* per-frame touch flags are cleared at end_frame, so sample them in-frame */
+typedef struct { int finger; bool down, pressed, released; cui_vec2 pos; } touch_probe;
+static void build_touch_probe(cui_ctx *ui, void *u) {
+    touch_probe *p = u;
+    p->down = cui_touch_down(ui, p->finger);
+    p->pressed = cui_touch_pressed(ui, p->finger);
+    p->released = cui_touch_released(ui, p->finger);
+    p->pos = cui_touch_pos(ui, p->finger);
+}
+static touch_probe probe(cui_ctx *ui, int finger) {
+    touch_probe p = { .finger = finger };
+    run(ui, build_touch_probe, &p, 1);
+    return p;
+}
+
+static void test_touch_api(void) {
+    printf("interaction: raw multi-touch\n");
+    cui_ctx *ui = new_ctx();
+    run(ui, build_empty, NULL, 1);
+
+    /* press, move, release; per-frame flags */
+    {
+        touch_probe p = probe(ui, 0);
+        CHECK(!p.down && !p.pressed && !p.released);
+    }
+    cui_input_touch(ui, 0, true, 10, 20);
+    {
+        touch_probe p = probe(ui, 0);
+        CHECK(p.down && p.pressed && !p.released);
+        CHECK_NEAR(p.pos.x, 10, 0.01f);
+        CHECK_NEAR(p.pos.y, 20, 0.01f);
+    }
+    cui_input_touch_move(ui, 0, 30, 40);
+    {
+        touch_probe p = probe(ui, 0);
+        CHECK(p.down && !p.pressed && !p.released);
+        CHECK_NEAR(p.pos.x, 30, 0.01f);
+        CHECK_NEAR(p.pos.y, 40, 0.01f);
+    }
+    cui_input_touch(ui, 0, false, 30, 40);
+    {
+        touch_probe p = probe(ui, 0);
+        CHECK(!p.down && p.released && !p.pressed);
+    }
+    {
+        touch_probe p = probe(ui, 0);
+        CHECK(!p.released && !p.pressed);   /* released lasts one frame */
+    }
+
+    /* two fingers; finger -1 is the touch that landed first */
+    cui_input_touch(ui, 0, true, 1, 1);
+    probe(ui, 0);
+    cui_input_touch(ui, 1, true, 2, 2);
+    {
+        touch_probe p = probe(ui, -1);
+        CHECK(cui_touch_count(ui) == 2);
+        CHECK(p.down && cui_touch_down(ui, 0) && cui_touch_down(ui, 1));
+        CHECK_NEAR(p.pos.x, 1, 0.01f);
+    }
+    /* the first finger lifts: -1 moves to the second */
+    cui_input_touch(ui, 0, false, 1, 1);
+    {
+        touch_probe p = probe(ui, -1);
+        CHECK(cui_touch_count(ui) == 1);
+        CHECK_NEAR(p.pos.x, 2, 0.01f);
+    }
+    /* a new press after release lands later than the still-down finger */
+    cui_input_touch(ui, 0, true, 3, 3);
+    {
+        touch_probe p = probe(ui, -1);
+        CHECK_NEAR(p.pos.x, 2, 0.01f);
+    }
+    cui_input_touch(ui, 1, false, 2, 2);
+    cui_input_touch(ui, 0, false, 3, 3);
+    {
+        /* the frame both lift, -1 is the lifted touch that landed first */
+        touch_probe p = probe(ui, -1);
+        CHECK(cui_touch_count(ui) == 0);
+        CHECK(!p.down && p.released);
+        CHECK_NEAR(p.pos.x, 2, 0.01f);
+    }
+    {
+        touch_probe p = probe(ui, -1);
+        CHECK(!p.down && !p.released);
+        CHECK_NEAR(p.pos.x, -1e6f, 1.0f);   /* nothing down: the off-screen rest value */
+    }
+
+    /* a single finger lifting: released and the lift position, for finger 0
+     * and for -1, during the frame it lifts only */
+    cui_input_touch(ui, 0, true, 40, 50);
+    probe(ui, 0);
+    cui_input_touch(ui, 0, false, 44, 55);
+    {
+        touch_probe p = probe(ui, -1);
+        CHECK(!p.down && !p.pressed && p.released);
+        CHECK_NEAR(p.pos.x, 44, 0.01f);
+        CHECK_NEAR(p.pos.y, 55, 0.01f);
+    }
+    {
+        touch_probe p = probe(ui, 0);
+        CHECK(!p.released);
+        CHECK_NEAR(p.pos.x, -1e6f, 1.0f);
+    }
+
+    /* a tap that lands and lifts between two frames is still seen, and placed */
+    cui_input_touch(ui, 2, true, 60, 70);
+    cui_input_touch(ui, 2, false, 60, 70);
+    {
+        touch_probe p = probe(ui, -1);
+        CHECK(!p.down && p.pressed && p.released);
+        CHECK_NEAR(p.pos.x, 60, 0.01f);
+        CHECK_NEAR(p.pos.y, 70, 0.01f);
+    }
+
+    /* a repeated down for a finger already down keeps its pressed flag and
+     * its landing order */
+    cui_input_touch(ui, 0, true, 1, 1);
+    cui_input_touch(ui, 1, true, 2, 2);
+    cui_input_touch(ui, 0, true, 5, 5);
+    {
+        touch_probe p = probe(ui, 0);
+        CHECK(p.down && p.pressed);
+        CHECK_NEAR(p.pos.x, 5, 0.01f);
+        touch_probe first = probe(ui, -1);
+        CHECK_NEAR(first.pos.x, 5, 0.01f);   /* finger 0 still landed first */
+    }
+    cui_input_touch(ui, 0, false, 5, 5);
+    cui_input_touch(ui, 1, false, 2, 2);
+    probe(ui, 0);
+
+    /* cancel releases without a normal lift */
+    cui_input_touch(ui, 0, true, 5, 5);
+    probe(ui, 0);
+    cui_input_touch_cancel(ui, 0);
+    {
+        touch_probe p = probe(ui, 0);
+        CHECK(!p.down && p.released);
+    }
+
+    /* out-of-range fingers are ignored everywhere */
+    cui_input_touch(ui, -5, true, 0, 0);
+    cui_input_touch(ui, CUI_TOUCH_MAX, true, 0, 0);
+    cui_input_touch_move(ui, CUI_TOUCH_MAX + 3, 1, 1);
+    {
+        touch_probe p = probe(ui, CUI_TOUCH_MAX);
+        CHECK(cui_touch_count(ui) == 0);
+        CHECK(!p.down && !cui_touch_pressed(ui, 99));
+        CHECK(!cui_touch_released(ui, -7));
+        CHECK_NEAR(p.pos.x, -1e6f, 1.0f);
+    }
+
+    /* a move for a finger that is not down is dropped */
+    cui_input_touch_move(ui, 4, 9, 9);
+    {
+        touch_probe p = probe(ui, 4);
+        CHECK(!p.down);
+    }
+
+    /* the input hook sees touch events */
+    g_touch_hook_seen = 0;
+    cui_set_input_hook(ui, touch_hook, NULL);
+    cui_input_touch(ui, 0, true, 7, 8);
+    run(ui, build_empty, NULL, 1);
+    CHECK(g_touch_hook_seen == 1);
+    cui_input_touch_move(ui, 0, 8, 9);
+    run(ui, build_empty, NULL, 1);
+    CHECK(g_touch_hook_seen == 2);
+    cui_set_input_hook(ui, NULL, NULL);
+    cui_input_touch(ui, 0, false, 8, 9);
+    run(ui, build_empty, NULL, 1);
+
+    /* a consuming hook is offered down, move and up before legacy state */
+    touch_capture co = {0};
+    cui_set_input_hook(ui, touch_consume_hook, &co);
+    cui_input_touch(ui, 0, true, 10, 10);
+    cui_input_touch_move(ui, 0, 11, 12);
+    cui_input_touch(ui, 0, false, 11, 12);
+    CHECK(co.kinds[0] == CUI_INPUT_TOUCH && co.kinds[1] == CUI_INPUT_TOUCH_MOVE &&
+          co.kinds[2] == CUI_INPUT_TOUCH);
+    CHECK(co.count == 3);
+    cui_set_input_hook(ui, NULL, NULL);
+    {
+        touch_probe p = probe(ui, 0);
+        CHECK(!p.down);   /* consumed events never reached legacy state */
+    }
+
+    cui_destroy(ui);
+}
+
+static void test_punctuation_keys(void) {
+    printf("keyboard: punctuation keys work with cui_key_pressed and cui_shortcut\n");
+    static const cui_key keys[] = {
+        CUI_KEY_LEFT_BRACKET, CUI_KEY_RIGHT_BRACKET, CUI_KEY_SEMICOLON,
+        CUI_KEY_APOSTROPHE, CUI_KEY_BACKSLASH, CUI_KEY_GRAVE
+    };
+    cui_ctx *ui = new_ctx();
+    for (int i = 0; i < (int)(sizeof keys / sizeof keys[0]); i++) {
+        cui_begin_frame(ui, 1.0f / 60.0f);
+        cui_input_key(ui, keys[i], true, CUI_MOD_CTRL);
+        CHECK(cui_key_down(ui, keys[i]));
+        CHECK(cui_key_pressed(ui, keys[i]));
+        CHECK(cui_shortcut(ui, CUI_MOD_CTRL, keys[i]));
+        cui_input_key(ui, keys[i], false, 0);
+        CHECK(!cui_key_down(ui, keys[i]));
+        cui_end_frame(ui);
+    }
+    /* each has a name, so a recorded Ctrl+[ reads as one in a shortcut recorder or a menu */
+    static const char *const names[] = { "[", "]", ";", "'", "\\", "`" };
+    for (int i = 0; i < (int)(sizeof keys / sizeof keys[0]); i++) CHECK(strcmp(cui_key_name(keys[i]), names[i]) == 0);
+    cui_begin_frame(ui, 1.0f / 60.0f);
+    CHECK(strcmp(cui_shortcut_label(ui, (cui_key_combo){ .mods = CUI_MOD_CTRL, .key = CUI_KEY_LEFT_BRACKET }), "Ctrl [") == 0);
+    cui_end_frame(ui);
+    cui_destroy(ui);
+}
+
 /** Share one software renderer across the test contexts and return a failing
  * exit status to CTest if any check in the suite fails. */
 /* find bar from code, tone marks, doc tab context menu ---------------------- */
@@ -16299,6 +18521,7 @@ static void test_markdown_preserve_whitespace(void) {
 int main(void) {
     g_sw = cui_sw_create();
     test_color();
+    test_touch_api();
     test_state_store_grow();
     test_layout_row();
     test_layout_wrap();
@@ -16319,11 +18542,14 @@ int main(void) {
     test_toggles_and_slider();
     test_text_input();
     test_disabled_password_reveal();
+    test_password_text_area();
+    test_long_password_positions();
     test_empty_field_caret();
     test_caret_blink_option();
     test_textarea_and_clear();
     test_textarea_ime_caret();
     test_nested_textarea_wheel();
+    test_scroll_reveal();
     test_canvas_wheel();
     test_image_update();
     test_canvas_frame_alloc();
@@ -16364,17 +18590,23 @@ int main(void) {
     test_toc_positions();
     test_expandable_focus();
     test_palette_close();
+    test_palette_query();
     test_confirm_popover_keyboard();
     test_checklist();
     test_data_grid();
     test_json_tokens();
+    test_json_max_nodes();
+    test_json_selection();
     test_cell_text_before_row();
     test_data_grid_shrinks();
     test_data_grid_home_range();
     test_table_focus();
+    test_table_reveal_row();
+    test_sort_descending_first();
     test_filter_handoff();
     test_tree_table();
     test_tree_table_drag();
+    test_tree_table_menu();
     test_tools();
     test_hex_view();
     test_hex_edit();
@@ -16439,17 +18671,30 @@ int main(void) {
     test_planning_drag_interrupted();
     test_node_editor();
     test_node_editor_state_select();
+    test_node_editor_marquee_edge();
     test_disabled_node_editor_wheel();
+    test_board();
+    test_board_modes();
+    test_board_review();
+    test_board_lines();
+    test_board_strokes();
+    test_board_labels();
+    test_board_join();
+    test_board_menu();
     test_flame();
     test_disabled_flame_wheel();
+    test_flame_wheel_vertical_scroll();
     test_disabled_flame_shrinks();
     test_disabled_timeline_wheel();
+    test_timeline_wheel_regions();
+    test_hosted_timeline_wheel();
     test_curve_eval();
     test_curve_editor();
     test_gradient();
     test_timeline();
     test_media();
     test_viz();
+    test_large_chart_ranges();
     test_motion();
     test_activity_bar();
     test_activity_bar_fold();
@@ -16458,19 +18703,23 @@ int main(void) {
     test_typing_indicator_motion();
     test_running_task_motion();
     test_running_job_motion();
+    test_tabs_initial_reveal();
     test_tab_step();
     test_ai();
     test_composer_focus();
     test_text_capacity();
     test_dialog();
     test_dialog_escape_after_edit();
+    test_wants_keyboard_frame_order();
     test_dialog_drag();
     test_dialog_resize();
     test_dialog_resize_footer_and_window();
     test_menu();
+    test_focus_id();
     test_focus_trap();
     test_modal_popup_focus_trap();
     test_tag_limit_batch();
+    test_tag_remove_keeps_hidden();
     test_extras();
     test_toast_deadline();
     test_reorder();
@@ -16489,6 +18738,7 @@ int main(void) {
     test_menu_close_and_close_self();
     test_tooltip_placement();
     test_select_size();
+    test_title_bar();
     test_dock();
     test_dock_header();
     test_id_scope_and_overlay();
@@ -16498,6 +18748,7 @@ int main(void) {
     test_dark_black();
     test_press_time();
     test_series_palette();
+    test_metric_value_color();
     test_radial_gauge_styles();
     test_treemap_select();
     test_sankey_node_colors();
@@ -16513,6 +18764,7 @@ int main(void) {
     test_truncated_tooltip_covered();
     test_number_roll();
     test_long_number_roll();
+    test_punctuation_keys();
     test_stress();
     test_atlas_pressure();
     cui_sw_destroy(g_sw);
