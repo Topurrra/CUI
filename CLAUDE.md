@@ -34,5 +34,5 @@ cc -O1 -DCUI_SOAK_NO_X11 -DSOAK_APP='"../examples/mail.c"' -I include -I src tes
 - **Refactors must not change behavior.** Show it: ctest (shaping off and on), screenshots byte-identical before and after, and the soak `--hash` fingerprint unchanged. Keep refactors and behavior changes in separate commits.
 - **Size matters.** Check `examples/hello` in a `MinSizeRel` build when you add code to the core.
 - **Never commit secrets or private links:** no API keys, tokens, session URLs or private URLs in code, docs, commit messages or test data.
-- **Commits** end with a `Co-Authored-By` trailer naming the model that wrote them, and nothing else.
+- **Commits** carry no `Co-Authored-By` trailer and no other AI attribution (the owner, 2026-12-05).
 - **Every visible change** gets a line in `CHANGELOG.md`, and its docs page and images in the same commit.
