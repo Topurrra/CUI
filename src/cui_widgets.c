@@ -1445,7 +1445,7 @@ void cui_scroll_reveal(cui_ctx *ui, const char *scroll_id, cui_id row) {
 /* Split view                                                               */
 /* ------------------------------------------------------------------------ */
 
-struct cui_split_build { cui_id id; float *ratio; bool vertical; int container; float min1, min2; struct cui_split_build *prev; float hover; };
+struct cui_split_build { cui_id id; float *ratio; bool vertical; int container; float min1, min2; struct cui_split_build *prev; float hover; float hit; };
 typedef struct { float hover; bool rtl; } cui__split_state;
 
 static void cui__paint_split(cui_ctx *ui, cui_node *n, void *data) {
@@ -1461,6 +1461,7 @@ void cui_split_begin(cui_ctx *ui, const char *id_str, float *ratio, const cui_sp
     cui_id id = cui_make_id(ui, id_str);
     struct cui_split_build *b = cui__frame_alloc(ui, sizeof *b);
     b->id = id; b->ratio = ratio; b->vertical = o->vertical;
+    b->hit = o->hit_width > 9 ? o->hit_width : 9;
     b->min1 = o->min_first > 0 ? o->min_first : 120;
     b->min2 = o->min_second > 0 ? o->min_second : 120;
     b->prev = ui->building.split;
@@ -1529,8 +1530,9 @@ void cui_split_next(cui_ctx *ui) {
     ui->nodes[line].bg = CUI_C(ui, BORDER);
     cui_rect lr = cui__prev_rect(ui, lid), cr = cui__prev_rect(ui, b->id);
     if (lr.w > 0 && lr.h > 0) {
-        int h = b->vertical ? cui__absolute(ui, b->id ^ 0x77u, lr.x - cr.x, lr.y - cr.y - 4, lr.w, 9)
-                            : cui__absolute(ui, b->id ^ 0x77u, lr.x - cr.x - 4, lr.y - cr.y, 9, lr.h);
+        float pad = (b->hit - 1) * 0.5f;   /* 4 with the default 9 */
+        int h = b->vertical ? cui__absolute(ui, b->id ^ 0x77u, lr.x - cr.x, lr.y - cr.y - pad, lr.w, b->hit)
+                            : cui__absolute(ui, b->id ^ 0x77u, lr.x - cr.x - pad, lr.y - cr.y, b->hit, lr.h);
         cui__mark_interactive(ui, h, 0);
         cui__handle_paint *hp = cui__frame_alloc(ui, sizeof *hp);
         hp->hover = b->hover; hp->vertical = b->vertical;
