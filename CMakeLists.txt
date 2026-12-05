@@ -86,6 +86,7 @@ set(CUI_CORE_SOURCES
     src/cui_strings.c
     src/cui_devtools.c
     src/cui_graph.c
+    src/cui_linkgraph.c
     src/cui_vcs.c
     src/cui_devpanels.c
     src/cui_regex.c

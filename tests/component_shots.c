@@ -4870,6 +4870,26 @@ static void body_graph(cui_ctx *ui) {
     }
 }
 
+static const cui_link_node lg_nodes[] = {
+    { "Home" }, { "Projects" }, { "Reading list" }, { "Ideas" }, { "Journal" }, { "Garden" }, { "Recipes" }, { "Travel" },
+    { "CUI notes" }, { "Renderer" }, { "Fonts" }, { "Layout" }, { "Books 2026" }, { "Dune" }, { "Piranesi" }, { "Essays" },
+    { "Tomatoes" }, { "Compost" }, { "Bread" }, { "Soup" }, { "Tbilisi" }, { "Kyoto" }, { "Packing" }, { "Weekly review" },
+    { "Inbox" }, { "Habits" }, { "Sketches" }, { "Quotes" },
+};
+static const cui_graph_edge lg_edges[] = {
+    { 0, 1 }, { 0, 2 }, { 0, 3 }, { 0, 4 }, { 0, 5 }, { 0, 6 }, { 0, 7 }, { 1, 8 }, { 8, 9 }, { 8, 10 }, { 8, 11 }, { 9, 10 },
+    { 2, 12 }, { 12, 13 }, { 12, 14 }, { 2, 15 }, { 15, 27 }, { 5, 16 }, { 5, 17 }, { 16, 17 }, { 6, 18 }, { 6, 19 }, { 16, 19 },
+    { 7, 20 }, { 7, 21 }, { 7, 22 }, { 4, 23 }, { 23, 1 }, { 4, 25 }, { 3, 26 }, { 3, 27 }, { 13, 27 }, { 24, 0 }, { 11, 26 },
+};
+static int lg_sel = 8;
+static void body_link_graph(cui_ctx *ui) {
+    cui_column(ui, .gap = 10, .width = CUI_FILL, .max_width = 1000) {
+        cui_link_graph(ui, "notes", lg_nodes, (int)(sizeof lg_nodes / sizeof lg_nodes[0]), lg_edges, (int)(sizeof lg_edges / sizeof lg_edges[0]),
+                       .selected = &lg_sel, .height = CUI_PX(360));
+    }
+}
+static void scene_link_graph(cui_ctx *ui, int f) { if (f < 0) return; frame_wrap(ui, body_link_graph); }
+
 static const cui_net_request wf_reqs[] = {
     { "https://shop.example.com/", "GET", 200, "document", 18400, 0.000, { 0.002, 0.018, 0.024, 0.031, 0.142, 0.012 } },
     { "https://shop.example.com/assets/app.css", "GET", 200, "stylesheet", 42100, 0.232, { 0.004, 0, 0, 0, 0.061, 0.022 } },
@@ -5408,6 +5428,7 @@ int main(int argc, char **argv) {
         { "treemap-radar", scene_treemap_radar, 1000, 370, true }, { "funnel-split", scene_funnel_split, 1000, 330, true },
         { "month-calendar", scene_month_calendar, 880, 720, true }, { "file-browser", scene_file_browser, 900, 460, true }, { "image-viewer", scene_image_viewer, 900, 380, true }, { "tour", scene_tour, 820, 420, true }, { "gauges", scene_gauges, 760, 250, true }, { "candlestick", scene_candlestick, 860, 400, true }, { "sankey", scene_sankey, 900, 360, true }, { "bar-list-rings", scene_bar_list_rings, 860, 260, true },
         { "scatter", scene_scatter, 860, 360, true },
+        { "link-graph", scene_link_graph, 1000, 420, true },
         { "text-effects", scene_text_effects, 760, 220, true }, { "loaders", scene_loaders, 520, 110, true },
         { "dock", scene_dock, 760, 200, true }, { "tiles", scene_tiles, 360, 360, true },
         { "player", scene_player, 820, 300, true },
