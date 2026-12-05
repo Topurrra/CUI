@@ -14,6 +14,10 @@ The GPU renderers and the Wayland window are built with CMake only, not in the s
 
 On Windows, `cui_app_file_dialog` with `CUI_FILE_FOLDER` works from either a single-threaded or a multithreaded COM apartment. The call waits for selection or cancellation in both cases.
 
+On Windows, a window that draws its own title bar with `custom_titlebar` resizes from a 6-point band inside its edges. Two opt-in options make it feel like a system window: `wide_resize_border` makes that band the system's sizing border (SM_CXSIZEFRAME + SM_CXPADDEDBORDER at the window's DPI, 8 pixels at 100%) with corners twice as long, and `rounded_frame` gives it Windows 11's round corners and the thin outline in the theme's strong border color (square corners in full screen). Nothing drawn moves; without them the window behaves as before.
+
+Middle-button autoscroll, as in browsers, is off by default on every platform: `cui_set_middle_autoscroll(ui, true)` turns it on. A middle press over a scroll area, a code editor, a text area or a terminal shows a marker there and scrolls that area while the pointer is above or below it; anywhere else the press goes to the UI as before (a middle click still closes a tab).
+
 ## Wayland windows
 
 `-DCUI_PLATFORM=wayland` builds a native Wayland window (`src/platform/cui_app_wayland.c`) in place of the X11 one: it needs no X11, but does not run on a bare X server. CMake needs `pkg-config`, `wayland-client`, `wayland-egl`, `wayland-cursor`, `xkbcommon`, `wayland-protocols` 1.31 or newer and `wayland-scanner` (Debian and Ubuntu: `pkg-config libwayland-dev libxkbcommon-dev wayland-protocols`). The window is drawn at the display's own pixels, fractional scales included, and the compositor decides the scale (`CUI_SCALE` does nothing). It uses the compositor's title bar, or draws a plain one where there is none (GNOME). A window can neither read nor set its position. Not there yet: input methods, dropped files, touch and the primary selection; a hidden app drawn with Vulkan shows its window when a screenshot is taken.
