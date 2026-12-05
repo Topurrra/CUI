@@ -1093,6 +1093,8 @@ typedef struct cui_menu_opts {
     cui_placement placement;
     float width;
     bool icon_only;            /* an icon button (the ellipsis unless `icon` is set) with the label as its tooltip */
+    cui_control_size size;     /* the trigger's size; zero is the usual one */
+    float radius;              /* the trigger's corner radius; zero is the button's own */
 } cui_menu_opts;
 CUI_API bool cui_menu_begin(cui_ctx *ui, const char *label, const cui_menu_opts *opts);
 CUI_API void cui_menu_end(cui_ctx *ui);
@@ -3674,6 +3676,12 @@ typedef struct cui_composer_opts {
                                 * stops blinking (cui_set_caret_blink > 0) the caret shows steady at once, asking for no
                                 * frames, until the text is typed in or the caret moves */
     bool *focused;             /* set to whether the text has the keyboard (after this frame's input), for an app's own keys */
+    /* Toolbar hooks (opt in), called while the toolbar row is open, with `toolbar_user`:
+     * `attach_menu`: the + opens a menu instead of returning CUI_COMPOSER_ATTACH; the hook fills it with cui_menu_item calls.
+     * `after_attach`: draws its own controls right after the + (before the model picker, mic and send). */
+    void (*attach_menu)(cui_ctx *ui, void *user);
+    void (*after_attach)(cui_ctx *ui, void *user);
+    void *toolbar_user;
 } cui_composer_opts;
 CUI_API int cui_chat_composer_ex(cui_ctx *ui, const char *id, char *buf, size_t cap, const cui_composer_opts *opts);
 
