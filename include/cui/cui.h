@@ -5482,6 +5482,7 @@ typedef struct cui_emoji_picker_opts {
     bool no_search;                   /* hides the search field */
     bool no_preview;                  /* hides the row at the bottom that shows the hovered emoji and its name */
     bool no_tone;                     /* hides the skin tone button */
+    bool (*hide)(const char *utf8, int len);   /* `NULL`: every emoji is offered. Else called with an emoji (no skin tone) and with each recent one as it was picked; true keeps it out of the groups, the search results and the recent list */
 } cui_emoji_picker_opts;
 CUI_API const char *cui_emoji_picker_ex(cui_ctx *ui, const char *id, const cui_emoji_picker_opts *opts);
 #define cui_emoji_picker(ui, id, ...) cui_emoji_picker_ex((ui), (id), CUI__OPTS(cui_emoji_picker_opts, __VA_ARGS__))
