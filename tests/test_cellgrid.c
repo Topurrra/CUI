@@ -152,6 +152,7 @@ typedef struct {
     cui_cellgrid_sel sel;
     cui_table_sort sort;
     bool header, row_numbers, with_sort, with_right;
+    bool more, stable;   /* .more_events, .stable_header */
     float row_height;
     /* what the callback was asked, this frame */
     long calls; int min_row, max_row, min_col, max_col; int hdr_calls, rn_calls;
@@ -180,6 +181,7 @@ static void build(cui_ctx *ui, void *u) {
                          .header = a->header, .row_numbers = a->row_numbers, .row_height = a->row_height,
                          .right_align = a->with_right ? a->right : NULL, .sort = a->with_sort ? &a->sort : NULL,
                          .sel = &a->sel, .striped = true, .grid_lines = true,
+                         .stable_header = a->stable, .more_events = a->more,
                          .width = CUI_PX(800), .height = CUI_PX(600));
     a->acc |= a->ev;
 }
@@ -943,6 +945,59 @@ static void edit_shot(const char *path, bool dark) {
     cui_destroy(ui);
 }
 
+static void rclick(cui_ctx *ui, gapp *a, float x, float y) {
+    cui_input_mouse_move(ui, x, y);
+    frames(ui, a, 1);
+    cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, true);
+    frames(ui, a, 1);
+    cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, false);
+    frames(ui, a, 1);
+}
+
+static void test_more_events(void) {
+    printf("more_events: Delete, Ctrl+V, right click\n");
+    cui_ctx *ui = new_ctx(false, 1);
+    gapp *a = calloc(1, sizeof *a);
+    gapp_init(a, 100, 10);
+    a->more = true;
+    frames(ui, a, 3);
+    cui_rect r = grect(ui);
+    float x0 = r.x + 1, y0 = r.y + 20;   /* the first cell, no row numbers */
+    click(ui, a, x0 + 100 * 2 + 50, y0 + 20 * 4 + 10);
+    a->acc = 0;
+    key(ui, a, CUI_KEY_DELETE, 0);
+    CHECK(a->acc & CUI_CELLGRID_DELETE);
+    a->acc = 0;
+    key(ui, a, CUI_KEY_V, CUI_MOD_PRIMARY);
+    CHECK(a->acc & CUI_CELLGRID_PASTE);
+    /* a right click outside the selection selects the cell under it; inside, the selection stays */
+    a->acc = 0;
+    rclick(ui, a, x0 + 100 * 5 + 50, y0 + 20 * 7 + 10);
+    CHECK(a->acc & CUI_CELLGRID_CONTEXT);
+    CHECK(a->sel.row == 7 && a->sel.col == 5 && a->sel.anchor_row == 7 && a->sel.anchor_col == 5);
+    a->sel.row = 9; a->sel.col = 3; a->sel.anchor_row = 5; a->sel.anchor_col = 1;
+    frames(ui, a, 2);
+    a->acc = 0;
+    rclick(ui, a, x0 + 100 * 2 + 50, y0 + 20 * 6 + 10);
+    CHECK(a->acc & CUI_CELLGRID_CONTEXT);
+    CHECK(a->sel.row == 9 && a->sel.col == 3 && a->sel.anchor_row == 5 && a->sel.anchor_col == 1);
+    /* a header: its whole column */
+    a->acc = 0;
+    rclick(ui, a, x0 + 100 * 4 + 50, r.y + 10);
+    CHECK(a->acc & CUI_CELLGRID_CONTEXT);
+    CHECK(a->sel.col == 4 && a->sel.anchor_col == 4 && a->sel.anchor_row == 0 && a->sel.row == 99);
+    /* off by default: the same keys and clicks report nothing */
+    a->more = false;
+    frames(ui, a, 2);
+    a->acc = 0;
+    key(ui, a, CUI_KEY_DELETE, 0);
+    key(ui, a, CUI_KEY_V, CUI_MOD_PRIMARY);
+    rclick(ui, a, x0 + 50, y0 + 10);
+    CHECK((a->acc & (CUI_CELLGRID_DELETE | CUI_CELLGRID_PASTE | CUI_CELLGRID_CONTEXT)) == 0);
+    free(a);
+    cui_destroy(ui);
+}
+
 int main(int argc, char **argv) {
     g_sw = cui_sw_create();
     if (argc > 2 && !strcmp(argv[1], "--shot")) { edit_shot(argv[2], argc > 3); cui_sw_destroy(g_sw); return 0; }
@@ -962,6 +1017,7 @@ int main(int argc, char **argv) {
     test_memory();
     test_edit();
     test_edit_off();
+    test_more_events();
     cui_sw_destroy(g_sw);
     printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;
