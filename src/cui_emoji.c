@@ -1245,7 +1245,7 @@ static void cui__em_push_recent(char *buf, size_t cap, const char *em) {
     }
 }
 
-static void cui__em_build(cui__emoji *e, cui__em_state *st, int nrecent) {
+static void cui__em_build(cui__emoji *e, cui__em_state *st, int nrecent, bool (*hide)(const char *, int)) {
     int cap = e->nrec + CUI__EM_RECENT_MAX;
     st->nitems = 0; st->nsec = 0;
     if (!st->items || st->cap < cap) return;
@@ -1257,6 +1257,7 @@ static void cui__em_build(cui__emoji *e, cui__em_state *st, int nrecent) {
             for (int i = 0; i < e->nrec; i++) {
                 if (!e->avail[i]) continue;
                 const cui__em_rec *rec = &e->recs[i];
+                if (hide && hide(e->data + rec->text, rec->len)) continue;
                 const char *name = e->data + rec->name;
                 bool m = cui__em_match(name, rec->name_len, st->query);
                 if (!m) continue;
@@ -1277,6 +1278,7 @@ static void cui__em_build(cui__emoji *e, cui__em_state *st, int nrecent) {
     int gi = -1;
     for (int i = 0; i < e->nrec; i++) {
         if (!e->avail[i]) continue;
+        if (hide && hide(e->data + e->recs[i].text, e->recs[i].len)) continue;
         int kind = e->recs[i].group + 1;
         if (gi < 0 || st->sec[gi].kind != kind) {
             if (st->nsec >= CUI__EM_SECTIONS) break;
@@ -1325,6 +1327,7 @@ static uint32_t cui__em_read_recent(cui__em_frame *f) {
         while (*t && *t != ' ') t++;
         size_t wl = (size_t)(t - w);
         if (!wl || wl >= 32) continue;
+        if (f->o->hide && f->o->hide(w, (int)wl)) continue;
         memcpy(f->recent[f->nrecent], w, wl); f->recent[f->nrecent][wl] = 0;
         for (size_t k = 0; k < wl; k++) rhash = (rhash ^ (unsigned char)w[k]) * 16777619u;
         f->nrecent++;
@@ -1340,7 +1343,7 @@ static void cui__em_refresh_list(cui__em_frame *f, uint32_t rhash) {
     int cap = e->nrec + CUI__EM_RECENT_MAX;
     if (!st->items) { st->items = cui__alloc(f->ui, sizeof(int) * (size_t)cap); st->cap = st->items ? cap : 0; }
     if (!st->built || strcmp(st->built_query, st->query) || st->built_recent_hash != rhash || st->built_recent_n != f->nrecent || st->built_avail != e->avail_font) {
-        cui__em_build(e, st, f->nrecent);
+        cui__em_build(e, st, f->nrecent, f->o->hide);
         snprintf(st->built_query, sizeof st->built_query, "%s", st->query);
         st->built_recent_hash = rhash; st->built_recent_n = f->nrecent; st->built_avail = e->avail_font; st->built = true;
         st->cur = st->query[0] && st->nitems ? 0 : -1;
