@@ -159,6 +159,7 @@ What changed in CUI, newest first. Every component mentioned here runs live in t
 
 ### Fixed
 
+- Code editor with `.folding`: the line numbers keep their place whether or not the fold lane's markers are drawn. They jumped one fold-lane width left whenever the pointer entered the gutter and back when it left. `cui_test_gutter` checks the pointer away, over the gutter and over the text, and 150 frames of a blinking caret.
 - Terminal screen with `.win32_keys`: Shift, Ctrl or Alt pressed alone is still sent to the program as a key record, but no longer counts as typing: the view stays where it looks in the scrollback and keeps its selection, so Ctrl+C (Ctrl first, then C, as a keyboard sends them) copies the selection instead of the interrupt. `cui_test_vt_find` checks it.
 - `cui_app_desc.follow_system_caret` now takes effect: `cui_app_create` never applied it, so the caret kept blinking (and an idle window drawing about twice a second) with it on. It calls `cui_set_caret_blink(ui, cui_system_caret_blink())` as documented; `cui_test_fullscreen` checks that a focused field at rest asks for no frame.
 - Menus and popovers taller than 420 px no longer draw their last items outside the panel: a popup is now as tall as its content, up to the window, and clips past that.
