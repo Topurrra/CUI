@@ -118,6 +118,9 @@ typedef struct {
     RECT fs_max_rect;      /* the maximized window's rectangle before entering: leaving puts it back in one step */
     LONG_PTR fs_style;
     int frame_dark;        /* the theme the system's frame was last set to: 1 dark, 0 light, -1 not yet */
+    /* cui_app_desc.rounded_frame */
+    COLORREF outline;      /* the outline color DWM was last given */
+    bool outline_set, outline_failed;   /* failed: DWM has no such attribute (before Windows 11) */
 } cui__win32;
 
 #define CUI__FS_MSG (WM_APP + 0x52)   /* posted: make the window match fs_want, between frames */
@@ -368,10 +371,39 @@ opaque:
     return CUI_BACKDROP_NONE;
 }
 
+/* cui_app_desc.rounded_frame: the outline in the theme's strong border color laid on its background (DWM takes
+ * an opaque color), set again whenever the theme changes it. Fails once, quietly, before Windows 11. */
+static void cui__win32_sync_outline(cui_app *app) {
+    cui__win32 *w = cui__w(app);
+    if (!app->desc.rounded_frame || !app->desc.custom_titlebar || !w || !w->hwnd || w->outline_failed) return;
+    cui_color bg = app->ui->theme.colors[CUI_TOKEN_BACKGROUND], line = app->ui->theme.colors[CUI_TOKEN_BORDER_STRONG];
+    int a = line.a;
+    COLORREF c = RGB((bg.r * (255 - a) + line.r * a) / 255, (bg.g * (255 - a) + line.g * a) / 255,
+                     (bg.b * (255 - a) + line.b * a) / 255);
+    if (w->outline_set && c == w->outline) return;
+    if (FAILED(DwmSetWindowAttribute(w->hwnd, 34 /* DWMWA_BORDER_COLOR */, &c, sizeof c))) { w->outline_failed = true; return; }
+    w->outline = c;
+    w->outline_set = true;
+}
+
+/* cui_app_desc.rounded_frame, once when the window is made: Windows 11's round corners, which a window whose content
+ * covers its frame does not get by itself, and the outline. */
+static void cui__win32_rounded_frame(cui_app *app) {
+    cui__win32 *w = cui__w(app);
+    if (!app->desc.rounded_frame || !app->desc.custom_titlebar) return;
+    DWORD round = 2;   /* DWMWCP_ROUND */
+    if (FAILED(DwmSetWindowAttribute(w->hwnd, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &round, sizeof round))) {
+        w->outline_failed = true;   /* not Windows 11: no outline either */
+        return;
+    }
+    cui__win32_sync_outline(app);
+}
+
 /* The system's title bar and frame follow the app's theme: also when the app switches it with
  * cui_set_theme, which no window message reports, so the loop checks before each wait. */
 static void cui__win32_sync_frame_theme(cui_app *app) {
     cui__win32 *w = cui__w(app);
+    cui__win32_sync_outline(app);
     int dark = cui_get_theme_mode(app->ui) == CUI_THEME_DARK;
     if (!w || !w->hwnd || dark == w->frame_dark) return;
     w->frame_dark = dark;
@@ -1031,6 +1063,17 @@ static LRESULT CALLBACK cui__win32_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 RECT wr;
                 GetWindowRect(hwnd, &wr);
                 int b = (int)(6 * s + 0.5f);
+                if (app->desc.wide_resize_border) {   /* a system window's sizing border, the corners twice as far */
+                    UINT dpi = cui__win32_dpi(hwnd);
+                    b = cui__win32_metric(SM_CXSIZEFRAME, dpi) + cui__win32_metric(SM_CXPADDEDBORDER, dpi);
+                    int c = 2 * b;
+                    bool cl = pt.x < wr.left + c, cr = pt.x >= wr.right - c, ct = pt.y < wr.top + c, cd = pt.y >= wr.bottom - c;
+                    bool el = pt.x < wr.left + b, er = pt.x >= wr.right - b, et = pt.y < wr.top + b, ed = pt.y >= wr.bottom - b;
+                    if ((et && cl) || (el && ct)) return HTTOPLEFT;
+                    if ((et && cr) || (er && ct)) return HTTOPRIGHT;
+                    if ((ed && cl) || (el && cd)) return HTBOTTOMLEFT;
+                    if ((ed && cr) || (er && cd)) return HTBOTTOMRIGHT;
+                }
                 bool l = pt.x < wr.left + b, r = pt.x >= wr.right - b, t = pt.y < wr.top + b, d = pt.y >= wr.bottom - b;
                 if (t && l) return HTTOPLEFT;
                 if (t && r) return HTTOPRIGHT;
@@ -1412,6 +1455,7 @@ bool cui__plat_init(cui_app *app) {
                                       (LPCWSTR)IDC_SIZENS, (LPCWSTR)IDC_SIZEALL, (LPCWSTR)IDC_NO };
     for (int i = 0; i < CUI_CURSOR_COUNT; i++) w->cursors[i] = LoadCursorW(NULL, ids[i]);
     w->frame_dark = -1;
+    cui__win32_rounded_frame(app);
     cui__win32_sync_frame_theme(app);
     cui_platform_iface pi;
     memset(&pi, 0, sizeof pi);
@@ -2317,9 +2361,13 @@ static void cui__win32_fs_leave(cui__win32 *w) {
 }
 
 static void cui__win32_fs_apply(cui_app *app, cui__win32 *w) {
-    (void)app;
+    bool was = w->fs_applied;
     if (w->fs_want && !w->fs_applied && !IsIconic(w->hwnd)) cui__win32_fs_enter(w);
     else if (!w->fs_want && w->fs_applied) cui__win32_fs_leave(w);
+    if (was != w->fs_applied && app->desc.rounded_frame && app->desc.custom_titlebar && !w->outline_failed) {
+        DWORD pref = w->fs_applied ? 1 : 2;   /* full screen square (DWMWCP_DONOTROUND), round again after */
+        DwmSetWindowAttribute(w->hwnd, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &pref, sizeof pref);
+    }
 }
 
 static void cui__win32_fs_post(cui_app *app, cui__win32 *w) {
