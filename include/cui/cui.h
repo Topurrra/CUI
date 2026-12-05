@@ -5459,6 +5459,10 @@ CUI_API bool cui_emoji_font_load_system(cui_ctx *ui);
 CUI_API bool cui_emoji_supported(cui_ctx *ui, const char *utf8, int len);   /* the font (or platform) can draw it */
 CUI_API void cui_draw_emoji(cui_ctx *ui, const char *utf8, int len, cui_rect r);
 CUI_API void cui_emoji(cui_ctx *ui, const char *utf8, float size);           /* one emoji as a component */
+/* Opt in, per context, to how emoji look inside ordinary text (the defaults are the old look): scale is how much bigger than
+ * the text they are drawn (0 or 1: as before; 1.3 is about Telegram's), chips draws every flag as its two letters (the emoji font
+ * of Windows has no flag pictures), and a keycap the font lacks as its character, in a small rounded chip (false: as before). */
+CUI_API void cui_emoji_text_style(cui_ctx *ui, float scale, bool chips);
 
 /* Emoji picker: search, groups with tabs, recent emoji, skin tones and a preview with the
  * name. Returns the emoji picked this frame (UTF-8, valid until the next frame) or NULL.

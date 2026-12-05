@@ -603,6 +603,8 @@ static void md_finish_line(md_lay *L, int *first, float x, float W, int align) {
     *first = L->n;
 }
 
+#define MD_FIT_EPS 0.02f   /* points */
+
 /* Greedy word wrap across runs. Words wider than the line break between characters. */
 static void md_layout(cui_ctx *ui, const md_inline *in, const md_font *f, float W, int align, md_lay *L) {
     memset(L, 0, sizeof *L);
@@ -639,7 +641,9 @@ static void md_layout(cui_ctx *ui, const md_inline *in, const md_font *f, float 
                 sw = ex - x;
             }
         }
-        if (x > 0 && x + sw + ww > W) { md_finish_line(L, &first, x, W, align); x = 0; sw = 0; }
+        /* a hair of tolerance (MD_FIT_EPS): a text fitted to its own width (fit_content) is the sum of its pieces in another
+         * order than the words add up here, and float rounding must not push its last word down or split it */
+        if (x > 0 && x + sw + ww > W + MD_FIT_EPS) { md_finish_line(L, &first, x, W, align); x = 0; sw = 0; }
         if (in->ws && sw > 0 && sp_run == ri) {
             const md_run *S = &in->runs[sp_run];
             for (const char *q = sp_p; q < sp_end; q++) {
@@ -649,7 +653,7 @@ static void md_layout(cui_ctx *ui, const md_inline *in, const md_font *f, float 
             }
         } else if (sw > 0) { md_seg_add(ui, L, in, sp_run, (int)(sp_p - in->runs[sp_run].p), *sp_p == ' ' ? sp_p : " ", 1, x, sw); x += sw; }
         sp_run = -1;
-        bool split = ww > W - x;
+        bool split = ww > W - x + MD_FIT_EPS;
         while (ri < in->nruns) {
             const md_run *Q = &in->runs[ri];
             if (Q->style & MS_BREAK) break;
@@ -671,7 +675,7 @@ static void md_layout(cui_ctx *ui, const md_inline *in, const md_font *f, float 
                         int nk = cui__utf8_next(Q->p, e, k);
                         if (nk <= k) nk = k + 1;
                         float cw = cui__text_width(ui, qf, qs, Q->p + k, nk - k, false);
-                        if (x + cw > W && x > 0 && k > chunk) {
+                        if (x + cw > W + MD_FIT_EPS && x > 0 && k > chunk) {
                             md_seg_add(ui, L, in, ri, chunk, Q->p + chunk, k - chunk, x0, x - x0);
                             md_finish_line(L, &first, x, W, align);
                             x = 0; x0 = 0; chunk = k;

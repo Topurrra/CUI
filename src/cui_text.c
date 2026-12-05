@@ -495,11 +495,51 @@ typedef struct {
     int start, end;  /* byte range */
     float track;     /* extra advance per glyph (points) */
     bool emoji;      /* a color emoji from the emoji font, start to end */
+    char chip[4];    /* with emoji: not from the font but these letters in a small chip (cui_emoji_text_style), chip_n of them */
+    int chip_n;
 } cui__glyph_iter;
 
 /* emoji in text: the advance and the drawn square, in em */
 #define CUI__EMOJI_ADV 1.22f
 #define CUI__EMOJI_SIDE 1.1f
+/* the chip of a flag or keycap the emoji font lacks: letters this big, in a box this much wider than they are */
+#define CUI__CHIP_TEXT 0.62f
+#define CUI__CHIP_PAD 0.5f
+
+void cui_emoji_text_style(cui_ctx *ui, float scale, bool chips) {
+    if (!ui) return;
+    ui->emoji_text_scale = scale > 0.5f && scale < 3.0f ? scale : 0;
+    ui->emoji_text_chips = chips;
+}
+
+/* the square an emoji is drawn in, and the advance it takes, for text of this size */
+static float cui__emoji_side(const cui_ctx *ui, float size) {
+    return size * CUI__EMOJI_SIDE * (ui->emoji_text_scale > 0 ? ui->emoji_text_scale : 1.0f);
+}
+
+static float cui__text_width_raw(cui_ctx *ui, cui_font font, float size, const char *text, int len, bool tabular);
+
+/* A flag (two regional indicators) or a keycap (0-9 # * then FE0F? 20E3) at s that the emoji font could not draw: its
+ * letters in chip[], and the bytes it takes (0: not one). A lone regional indicator is its letter. */
+static int cui__emoji_chip(const char *s, int len, char chip[4], int *nchip) {
+    uint32_t c;
+    int k = cui__utf8_decode(s, len, &c);
+    if (c >= 0x1F1E6 && c <= 0x1F1FF) {
+        chip[0] = (char)('A' + (c - 0x1F1E6));
+        *nchip = 1;
+        uint32_t c2;
+        int k2 = k < len ? cui__utf8_decode(s + k, len - k, &c2) : 0;
+        if (k2 && c2 >= 0x1F1E6 && c2 <= 0x1F1FF) { chip[1] = (char)('A' + (c2 - 0x1F1E6)); *nchip = 2; k += k2; }
+        return k;
+    }
+    if ((c >= '0' && c <= '9') || c == '#' || c == '*') {
+        uint32_t c2;
+        int k2 = k < len ? cui__utf8_decode(s + k, len - k, &c2) : 0, at = k;
+        if (k2 && c2 == 0xFE0F) { at += k2; k2 = at < len ? cui__utf8_decode(s + at, len - at, &c2) : 0; }
+        if (k2 && c2 == 0x20E3) { chip[0] = (char)c; *nchip = 1; return at + k2; }
+    }
+    return 0;
+}
 
 /* a variation selector FE0F or a keycap 20E3 follows: the emoji font may draw the pair */
 static bool cui__emoji_follows(const char *s, int n) {
@@ -524,21 +564,32 @@ static bool cui__iter_next(cui__glyph_iter *it) {
     it->pos += n;
     cui_font gf; int gi;
     cui__find_glyph(ui, it->font, cp, &gf, &gi);
-    if (gf < 0) return false;
+    bool chipped = ui->emoji_text_chips && ui->emoji_text && (cp >= 0x1F1E6 ? cp <= 0x1F1FF : (cp >= '0' && cp <= '9') || cp == '#' || cp == '*');
+    if (gf < 0 && !chipped) return false;
     it->emoji = false;
-    if (ui->emoji_text && cp > ' ' && (!gi || cui__emoji_follows(it->s + it->pos, it->len - it->pos))) {
-        int m = ui->emoji_text(ui, it->s + it->start, it->len - it->start, NULL, 0);
+    it->chip_n = 0;
+    if (ui->emoji_text && cp > ' ' && (!gi || (gf < 0 && chipped) || cui__emoji_follows(it->s + it->pos, it->len - it->pos))) {
+        /* a flag is always a chip: the emoji font of Windows has glyphs for flags that draw nothing */
+        int m = chipped && cp >= 0x1F1E6 ? 0 : ui->emoji_text(ui, it->s + it->start, it->len - it->start, NULL, 0);
+        float adv = 0;
+        if (m > 0) {
+            adv = cui__emoji_side(ui, it->size) + it->size * (CUI__EMOJI_ADV - CUI__EMOJI_SIDE);
+        } else if (chipped && (m = cui__emoji_chip(it->s + it->start, it->len - it->start, it->chip, &it->chip_n)) > 0) {
+            float ls = it->size * CUI__CHIP_TEXT;
+            adv = cui__text_width_raw(ui, it->font, ls, it->chip, it->chip_n, false) + ls * CUI__CHIP_PAD + it->size * (CUI__EMOJI_ADV - CUI__EMOJI_SIDE);
+        }
         if (m > 0) {
             it->end = it->pos = it->start + m;
             it->emoji = true;
             it->cp = cp; it->gi = 0; it->gfont = it->font; it->gsize = it->size; it->center_off = 0;
             it->gx = it->x;
-            it->adv = it->size * CUI__EMOJI_ADV;
+            it->adv = adv;
             it->x += it->adv;
             it->prev_cp = cp; it->prev_gi = 0; it->prev_font = it->font;
             return true;
         }
     }
+    if (gf < 0) return false;
     cui_font_data *fd = &ui->fonts[gf];
     float gs = cui__glyph_size(ui, it->font, gf, it->size);
     /* tabular figures sit in fixed cells: no kerning against a digit, or "3:18" and "3:42" would differ in width */
@@ -1587,16 +1638,28 @@ void cui_input_use_paragraphs(cui_ctx *ui, bool on) {
 /* ---- drawing ---- */
 
 /* an emoji the iterator found, centered on the cap height like an inline icon */
-static void cui__draw_text_emoji(cui_ctx *ui, const cui__glyph_iter *it, float x, float center, cui_color color) {
-    float side = it->size * CUI__EMOJI_SIDE, s = ui->scale;
+static void cui__draw_text_emoji(cui_ctx *ui, const cui__glyph_iter *it, float x, float baseline, const cui_font_data *base, cui_color color) {
+    float side = cui__emoji_side(ui, it->size), s = ui->scale;
+    float center = baseline - base->cap_height * it->size * 0.5f;
+    if (ui->emoji_text_scale > 0 && ui->emoji_text_scale != 1.0f) center = baseline + it->size * 0.18f - side * 0.5f;   /* a bigger one sits on the baseline, a touch below it like a descender */
     float a = 1;
     if (ui->text_fx) {
         float dy = 0;
         cui_color gc = ui->text_fx(ui, ui->text_fx_data, ui->text_fx_base + it->start, x + it->gx, ui->text_fx_line_y, &dy, color);
         a = color.a ? (float)gc.a / color.a : 0;
-        center += dy;
+        center += dy; baseline += dy;
     }
     if (a <= 0) return;
+    if (it->chip_n > 0) {   /* letters in a small rounded chip */
+        float ls = it->size * CUI__CHIP_TEXT, h = it->size * 0.98f, cw = it->adv - it->size * (CUI__EMOJI_ADV - CUI__EMOJI_SIDE);
+        float cc = baseline - base->cap_height * it->size * 0.5f;
+        cui_rect cr = { roundf((x + it->gx + it->size * (CUI__EMOJI_ADV - CUI__EMOJI_SIDE) * 0.5f) * s) / s, roundf((cc - h * 0.5f) * s) / s, cw, h };
+        cui_draw_rect(ui, cr, CUI_CORNERS(h * 0.3f), cui_alpha(color, 0.16f * a));
+        float tw = cw - ls * CUI__CHIP_PAD;
+        float ty = cc + base->cap_height * ls * 0.5f - base->ascent * ls;
+        cui__draw_text_line(ui, it->font, ls, cr.x + (cw - tw) * 0.5f, ty, cui_alpha(color, a), it->chip, it->chip_n, false);
+        return;
+    }
     cui_rect r = { roundf((x + it->gx + (it->adv - side) * 0.5f) * s) / s, roundf((center - side * 0.5f) * s) / s, side, side };
     ui->emoji_text(ui, it->s + it->start, it->end - it->start, &r, a);
 }
@@ -1625,7 +1688,7 @@ static void cui__draw_run(cui_ctx *ui, cui_font font, float size, float x, float
     cui__iter_init(&it, ui, font, size, text, len, tabular);
     while (cui__iter_next(&it)) {
         if (it.gx + x > max_x) break;
-        if (it.emoji) { cui__draw_text_emoji(ui, &it, x, baseline - base->cap_height * size * 0.5f, color); continue; }
+        if (it.emoji) { cui__draw_text_emoji(ui, &it, x, baseline, base, color); continue; }
         if (it.cp == ' ' || it.cp == '\n' || it.cp == '\t' || !it.gi) continue;
         float gs_px = it.gsize * s;
         float pen = (x + it.gx + it.center_off) * s;
