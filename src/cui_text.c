@@ -1663,6 +1663,60 @@ void cui__draw_text_line(cui_ctx *ui, cui_font font, float size, float x, float 
     cui__draw_run(ui, font, size, x, y, color, text, len, tabular, 1e30f);
 }
 
+/* For a grid of columns (the code editor: every code point one column of width cw). A glyph from a system font
+ * (cui_font_use_system_fallback) is proportional: drawn in a run it would push the text after it off its columns, and
+ * the caret, the selection and the next token would no longer meet the letters. When the run has such a glyph, each one
+ * is drawn alone, centred in its column (a little smaller when wider than the column), and the text between them as
+ * runs from their own columns. Returns false and draws nothing when the run has none, so the caller draws it as before
+ * (every app that did not turn the system fonts on, and all Latin text, takes that path). */
+bool cui__draw_text_cells_sys(cui_ctx *ui, cui_font font, float size, float x, float y, float cw, cui_color color,
+                              const char *t, int n) {
+    if (!ui->sysfont_hook || n <= 0 || cw <= 0) return false;
+    int i = 0;
+    while (i < n && (unsigned char)t[i] < 0x80) i++;
+    if (i == n) return false;
+    cui_font f = cui__resolve_font(ui, font);
+    if (f < 0) return false;
+    bool any = false;
+    for (int k = i; k < n && !any;) {
+        uint32_t cp;
+        int m = cui__utf8_decode(t + k, n - k, &cp);
+        if (cp >= 0x80) {
+            cui_font gf; int gi;
+            cui__find_glyph(ui, f, cp, &gf, &gi);
+            any = gi && gf >= 0 && ui->fonts[gf].is_sys;
+        }
+        k += m;
+    }
+    if (!any) return false;
+    float asc = ui->fonts[f].ascent;
+    int col = 0, run = 0, run_col = 0;   /* the run of other text not drawn yet: t[run, k) from column run_col */
+    for (int k = 0; k < n;) {
+        uint32_t cp;
+        int m = cui__utf8_decode(t + k, n - k, &cp);
+        bool sys = false;
+        if (cp >= 0x80) {
+            cui_font gf; int gi;
+            cui__find_glyph(ui, f, cp, &gf, &gi);
+            sys = gi && gf >= 0 && ui->fonts[gf].is_sys;
+        }
+        if (sys) {
+            if (k > run) cui__draw_text_line(ui, font, size, x + (float)run_col * cw, y, color, t + run, k - run, true);
+            float w = cui__text_width(ui, font, size, t + k, m, true), s = 1.0f;
+            if (w > cw) s = CUI_MAX(cw / w, 0.75f);
+            float sz = size * s;
+            /* the same baseline at the smaller size */
+            cui__draw_text_line(ui, font, sz, x + (float)col * cw + (cw - w * s) * 0.5f, y + asc * (size - sz), color, t + k, m, true);
+            run = k + m;
+            run_col = col + 1;
+        }
+        col++;
+        k += m;
+    }
+    if (n > run) cui__draw_text_line(ui, font, size, x + (float)run_col * cw, y, color, t + run, n - run, true);
+    return true;
+}
+
 #ifdef CUI_TEXT_SHAPING
 /* The cut of right-to-left text: the logical prefix whose shaped width plus the ellipsis fits. Joined Arabic and kerned
  * runs are narrower or wider than the glyphs one by one (guess is what those add up to), so the ellipsis went too far from
