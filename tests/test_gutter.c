@@ -14,7 +14,7 @@ static cui_sw_renderer *g_sw;
 
 typedef struct {
     char buf[1024];
-    bool lane, wrap, dark;
+    bool lane, wrap, dark, folding;
     const cui_gutter_glyph *gg;
     int ng, exec;
     cui_code_editor_result r;
@@ -25,7 +25,7 @@ typedef struct {
 static void build(cui_ctx *ui, void *u) {
     ed *c = u;
     cui_column(ui, .pad = 20) {
-        c->r = cui_code_editor(ui, "ed", c->buf, sizeof c->buf, .lang = "c", .height = 300, .width = CUI_PX(400), .wrap = c->wrap,
+        c->r = cui_code_editor(ui, "ed", c->buf, sizeof c->buf, .lang = "c", .height = 300, .width = CUI_PX(400), .wrap = c->wrap, .folding = c->folding,
                                .glyph_lane = c->lane, .glyphs = c->gg, .glyph_count = c->ng, .exec_line = c->exec);
     }
     if (c->r.gutter_clicked) { c->clicked = true; c->right = c->r.gutter_right; c->line = c->r.gutter_line; c->clicks++; }
@@ -192,11 +192,94 @@ static void shot(const char *path) {
     cui_destroy(ui);
 }
 
+/* the left and right edge of the ink in the columns [x0, x1) of a frame, x1 clipped to the width */
+static void ink_span(const unsigned char *px, int w, int h, int x0, int x1, int *lo, int *hi) {
+    *lo = -1; *hi = -1;
+    for (int x = x0; x < x1 && x < w; x++)
+        for (int y = 0; y < h; y++) {
+            const unsigned char *p = px + ((size_t)y * w + x) * 4;
+            if (p[0] < 160) { if (*lo < 0) *lo = x; *hi = x; break; }
+        }
+}
+
+/* the line numbers and the code stay where they are while the pointer moves (folding on: the fold lane is
+ * not drawn without hover, the numbers used to sit a lane's width further right then) */
+static void test_hover_stable(void) {
+    cui_ctx *ui = new_ctx(false);
+    ed c;
+    memset(&c, 0, sizeof c);
+    c.folding = true;
+    snprintf(c.buf, sizeof c.buf, "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\n");   /* nothing to fold */
+    cui_input_mouse_move(ui, 500, 380);
+    run(ui, &c, 4);
+    float cx0 = c.r.caret_x;
+    int w, lo0, hi0, lo1, hi1, lo2, hi2;
+    unsigned char *a = pixels(ui, &w);
+    int h = cui_get_draw_data(ui)->height_px;
+    int xe = (int)cx0 - 6;                                        /* the numbers only: left of the code */
+    ink_span(a, w, h, 0, xe, &lo0, &hi0);
+    CHECK(lo0 > 0);
+    cui_input_mouse_move(ui, 30, 120);                            /* over the gutter */
+    run(ui, &c, 4);
+    unsigned char *b = pixels(ui, &w);
+    ink_span(b, w, h, 0, xe, &lo1, &hi1);
+    CHECK(c.r.caret_x == cx0);
+    CHECK(lo1 == lo0 && hi1 == hi0);
+    cui_input_mouse_move(ui, 300, 120);                           /* over the text */
+    run(ui, &c, 4);
+    unsigned char *d = pixels(ui, &w);
+    ink_span(d, w, h, 0, xe, &lo2, &hi2);
+    CHECK(c.r.caret_x == cx0);
+    CHECK(lo2 == lo0 && hi2 == hi0);
+    free(a); free(b); free(d);
+    cui_destroy(ui);
+}
+
+/* jnmark's options with a front-matter note: over 2.5 s of caret blinking the numbers and the code never move */
+static void blink_build(cui_ctx *ui, void *u) {
+    ed *c = u;
+    cui_column(ui, .width = CUI_FILL, .height = CUI_FILL) {
+        c->r = cui_code_editor(ui, "code", c->buf, sizeof c->buf, .lang = "markdown", .height = -1, .size = 13, .tab_size = 2,
+                               .autofocus = true, .borderless = true, .wrap = c->wrap, .placeholder = "Start writing...",
+                               .edit_menu = true, .multi_cursor = true, .folding = true);
+    }
+}
+
+static void test_blink_stable(bool wrap, float scale) {
+    cui_ctx *ui = new_ctx(false);
+    cui_set_viewport(ui, 600, 400, scale);
+    ed c;
+    memset(&c, 0, sizeof c);
+    c.wrap = wrap;
+    snprintf(c.buf, sizeof c.buf, "---\ntitle: A note\ntags: [a, b]\n---\n\n# Heading\n\nSome text here.\n");
+    float cx0 = -1;
+    int lo0 = -2, hi0 = -2, bad = 0;
+    for (int i = 0; i < 150; i++) {                               /* 150 frames of 1/60 s */
+        cui_begin_frame(ui, 1.0f / 60.0f); blink_build(ui, &c); cui_end_frame(ui);
+        if (i < 5) continue;
+        int w, lo, hi;
+        unsigned char *a = pixels(ui, &w);
+        int h = cui_get_draw_data(ui)->height_px;
+        ink_span(a, w, h, 0, (int)(c.r.caret_x * scale) - 6, &lo, &hi);
+        free(a);
+        if (cx0 < 0) { cx0 = c.r.caret_x; lo0 = lo; hi0 = hi; }
+        else if (c.r.caret_x != cx0 || lo != lo0 || hi != hi0) bad++;
+    }
+    CHECK(lo0 > 0);
+    CHECK(bad == 0);
+    cui_destroy(ui);
+}
+
 int main(int argc, char **argv) {
     g_sw = cui_sw_create();
     if (argc > 2 && !strcmp(argv[1], "--shot")) { shot(argv[2]); cui_sw_destroy(g_sw); return 0; }
     test_lane();
     test_wrap();
+    test_hover_stable();
+    test_blink_stable(false, 1.0f);
+    test_blink_stable(true, 1.0f);
+    test_blink_stable(false, 1.32f);
+    test_blink_stable(true, 1.32f);
     cui_sw_destroy(g_sw);
     printf("test_gutter: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;

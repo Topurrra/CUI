@@ -2935,6 +2935,7 @@ typedef struct {
     const int *ln;              /* with folded lines in view: line k in view is ln[k] (NULL: first + k) */
     const int *le;              /* where line k in view ends */
     const cui__fold_paint *fp;  /* the fold markers (cui_code_editor_opts.folding), or NULL */
+    float fold_w;               /* the fold lane's width in the gutter (0: folding off), whatever the pointer does */
 } cui__ed_paint;
 
 /* Draws s[a, b) from column col; tabs expand; only the columns in view. */
@@ -3321,7 +3322,7 @@ static void cui__paint_editor(cui_ctx *ui, cui_node *n, void *data) {
     }
     /* line numbers */
     if (p->gutter > CUI__ED_GAP) {
-        float nx = gx - 10 - (p->fp ? p->fp->fw : 0);   /* the numbers end here (the fold lane after them) */
+        float nx = gx - 10 - p->fold_w;   /* the numbers end here (the fold lane after them) */
         for (int k = 0; k < p->count; k++) {
             int line = cui__ed_pln(p, k);
             float y = r.y + CUI__ED_INSET + (float)(cui__ed_prow(p, k) * p->lh - p->sy);
@@ -5050,7 +5051,7 @@ static void cui__edf_build_lines(cui__edf *f, const cui__lang *L, bool json, boo
     cui__tween(ui, &st->bar_t, show_bar ? 1.0f : 0.0f, show_bar ? 0.12f : 0.3f);
     p->bar_t = st->bar_t;
     p->bar_big = (vb || st->bar_drag == 1) ? 1 : (hb || st->bar_drag == 2) ? 2 : 0;
-    if (st->fold) p->fp = cui__edf_fold_paint(f, p, dark);
+    if (st->fold) { p->fold_w = CUI__FOLD_W; p->fp = cui__edf_fold_paint(f, p, dark); }
     bdn->paint = cui__paint_editor;
     bdn->paint_data = p;
 }
