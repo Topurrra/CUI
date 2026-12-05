@@ -11273,6 +11273,50 @@ static void build_hexed(cui_ctx *ui, void *u) {
 }
 static void hexed_type(cui_ctx *ui, hexed *h, const char *s) { cui_input_text(ui, s); run(ui, build_hexed, h, 1); }
 
+static void test_hex_wide_rows(void) {
+    printf("hex viewer: 48 and 64 bytes a row, fit\n");
+    cui_ctx *ui = new_ctx();
+    cui_set_viewport(ui, 3200, 600, 1);
+    g_hex_cw = cui_measure_text(ui, CUI_FONT_MONO, 12, "0000000000000000", 16).width / 16;
+    g_hex_digits = 4;
+    static uint8_t data[4096];
+    for (int i = 0; i < 4096; i++) data[i] = (uint8_t)i;
+    hex_ctx h;
+    memset(&h, 0, sizeof h);
+    h.data = data; h.size = sizeof data; h.width = 3000; h.bpr = -1;   /* as many as fit: 64 */
+    run(ui, build_hex, &h, 3);
+    cui_vec2 p = hex_cell(ui, 60, 0, false);
+    click_at(ui, build_hex, &h, p.x, p.y);
+    CHECK(h.sel.start == 60 && h.sel.length == 1);
+    p = hex_cell(ui, 3, 1, false);
+    click_at(ui, build_hex, &h, p.x, p.y);
+    CHECK(h.sel.start == 67);
+    h.bpr = 48;
+    run(ui, build_hex, &h, 3);
+    p = hex_cell(ui, 40, 1, false);
+    click_at(ui, build_hex, &h, p.x, p.y);
+    CHECK(h.sel.start == 88);
+    h.bpr = 24;
+    run(ui, build_hex, &h, 3);
+    p = hex_cell(ui, 20, 2, false);
+    click_at(ui, build_hex, &h, p.x, p.y);
+    CHECK(h.sel.start == 68);
+    h.bpr = -1; h.width = 1100;   /* fit steps 64, 48, 32, 24, 16, 8: 32 bytes fit about 1020 points of 12 point text, 48 do not */
+    run(ui, build_hex, &h, 3);
+    p = hex_cell(ui, 31, 0, false);
+    click_at(ui, build_hex, &h, p.x, p.y);
+    CHECK(h.sel.start == 31);
+    p = hex_cell(ui, 3, 1, false);
+    click_at(ui, build_hex, &h, p.x, p.y);
+    CHECK(h.sel.start == 35);
+    h.width = 800;   /* 24 fit (about 780) but not 32 */
+    run(ui, build_hex, &h, 3);
+    p = hex_cell(ui, 3, 1, false);
+    click_at(ui, build_hex, &h, p.x, p.y);
+    CHECK(h.sel.start == 27);
+    cui_destroy(ui);
+}
+
 static void test_hex_edit(void) {
     printf("hex editor: read and on_edit, both columns, insert mode, delete, cut and paste\n");
     cui_ctx *ui = new_ctx();
@@ -18609,6 +18653,7 @@ int main(void) {
     test_tree_table_menu();
     test_tools();
     test_hex_view();
+    test_hex_wide_rows();
     test_hex_edit();
     test_markdown();
     test_markdown_vault();

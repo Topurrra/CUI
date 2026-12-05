@@ -77,7 +77,7 @@ typedef struct cui__cg_paint {
     unsigned char *marks;         /* nr * nc CUI_CELLGRID_MARK_* masks, or NULL without a mark callback */
     const cui__cg_adv *adv;       /* the three tables of the state */
     unsigned char *right;         /* nc */
-    bool striped, lines, has_head, has_rn, focused, has_sel, multi, sortable, ring;
+    bool striped, lines, has_head, has_rn, focused, has_sel, multi, sortable, ring, stable_hdr;
     cui_rect selr, curr;          /* the selection and the cursor cell, clamped to a little outside the body */
     float hl_x0, hl_x1, hl_y0, hl_y1;   /* the selected columns and rows, for the header and the row numbers */
     int sort_i, hover_i;          /* header index of the sorted column and of the hovered one, or -1 */
@@ -538,6 +538,26 @@ static void cui__cg_press(cui__cg *g, int region, float lx, float ly) {
     }
 }
 
+/* A right click (with more_events): what is under the pointer is selected unless it is already inside the
+ * selection, then CUI_CELLGRID_CONTEXT is reported. */
+static void cui__cg_right_press(cui__cg *g, int region, float lx, float ly) {
+    cui_cellgrid_sel *s = g->sel;
+    bool had = s->row >= 0 && s->col >= 0;
+    int r0 = had ? CUI_MIN(s->row, s->anchor_row < 0 ? s->row : s->anchor_row) : 0, r1 = had ? CUI_MAX(s->row, s->anchor_row < 0 ? s->row : s->anchor_row) : -1;
+    int c0 = had ? CUI_MIN(s->col, s->anchor_col < 0 ? s->col : s->anchor_col) : 0, c1 = had ? CUI_MAX(s->col, s->anchor_col < 0 ? s->col : s->anchor_col) : -1;
+    if (region == CUI__CG_BODY) {
+        int r = cui__cg_row_at(g, (double)(ly - g->head_h)), c = cui__cg_col_clamped(g, (double)(lx - g->rn_w));
+        if (!(r >= r0 && r <= r1 && c >= c0 && c <= c1)) cui__cg_set(g, r, c, r, c);
+    } else if (region == CUI__CG_ROWNUM) {
+        int r = cui__cg_row_at(g, (double)(ly - g->head_h));
+        if (!(r >= r0 && r <= r1 && c0 == 0 && c1 == g->cols - 1)) cui__cg_select_rows(g, r, r);
+    } else if (region == CUI__CG_HEAD && cui__cg_edge_at(g, lx) < 0) {
+        int c = cui__cg_col_clamped(g, (double)(lx - g->rn_w));
+        if (!(c >= c0 && c <= c1 && r0 == 0 && r1 == g->rows - 1)) cui__cg_set(g, g->rows - 1, c, 0, c);
+    } else return;
+    g->ev |= CUI_CELLGRID_CONTEXT;
+}
+
 /* A held button: drag a selection (scrolling when the pointer leaves the body), a bar or a column edge. */
 static void cui__cg_drag(cui__cg *g) {
     cui_ctx *ui = g->ui;
@@ -613,6 +633,10 @@ static void cui__cg_keys(cui__cg *g) {
     if (plain == CUI_MOD_PRIMARY && cui_key_pressed(ui, CUI_KEY_C)) {
         g->ev |= CUI_CELLGRID_COPY;
         cui_key_consume(ui, CUI_KEY_C);
+    }
+    if (g->o->more_events) {
+        if (plain == 0 && cui_key_pressed(ui, CUI_KEY_DELETE)) { g->ev |= CUI_CELLGRID_DELETE; cui_key_consume(ui, CUI_KEY_DELETE); }
+        if (plain == CUI_MOD_PRIMARY && cui_key_pressed(ui, CUI_KEY_V)) { g->ev |= CUI_CELLGRID_PASTE; cui_key_consume(ui, CUI_KEY_V); }
     }
 }
 
@@ -770,9 +794,9 @@ static void cui__cg_paint_frozen(cui_ctx *ui, const cui__cg_paint *p, cui_rect R
                 float x = R.x + p->lx[j], w = p->lx[j + 1] - p->lx[j];
                 bool sorted = j == p->sort_i;
                 cui_color col = sorted ? CUI_C(ui, FOREGROUND) : CUI_C(ui, TEXT_SECONDARY);
-                float reserve = p->sortable && (sorted || j == p->hover_i) ? 16.0f : 0.0f;
+                float reserve = p->sortable && (sorted || j == p->hover_i || p->stable_hdr) ? 16.0f : 0.0f;
                 cui__cg_draw_item(ui, p, &p->adv[2], CUI_FONT_MEDIUM, x, R.y, w, reserve, p->right[j] != 0, false, col, &p->hdr[j]);
-                if (reserve > 0 && w > 2 * p->pad + 16) {
+                if (reserve > 0 && (sorted || j == p->hover_i) && w > 2 * p->pad + 16) {   /* stable_hdr keeps the room, the arrow shows when sorted or pointed at */
                     const char *icon = sorted ? (p->sort_desc ? CUI_ICON_ARROW_DOWN : CUI_ICON_ARROW_UP) : CUI_ICON_CHEVRONS_UP_DOWN;
                     cui_color ic = sorted ? CUI_C(ui, FOREGROUND) : cui_alpha(CUI_C(ui, TEXT_MUTED), 0.7f);
                     cui_draw_icon(ui, icon, (cui_rect){ x + w - p->pad - 12, R.y + (p->head_h - 12) * 0.5f, 12, 12 }, 12, ic);
@@ -857,7 +881,7 @@ static cui__cg_paint *cui__cg_gather(cui__cg *g, cui_id wid, bool focused, int h
     p->adv = st->adv;
     p->s = s; p->rh = g->rh; p->head_h = g->head_h; p->rn_w = g->rn_w; p->size = g->size; p->fh = g->fh; p->pad = g->pad;
     p->striped = o->striped; p->lines = o->grid_lines; p->has_head = o->header; p->has_rn = o->row_numbers;
-    p->focused = focused; p->wid = wid; p->sortable = o->sort != NULL;
+    p->focused = focused; p->wid = wid; p->sortable = o->sort != NULL; p->stable_hdr = o->stable_header;
     p->sort_i = p->hover_i = -1;
     int r0 = 0, r1 = 0, c0 = 0, c1 = -1;
     if (g->rows > 0 && g->cols > 0 && g->body_h > 0 && g->body_w > 0) {
@@ -925,6 +949,7 @@ static int cui__cg_input(cui__cg *g, cui_interact in, cui_id wid) {
     if (in.hovered && g->known) {
         int region = cui__cg_region(g, lx, ly);
         if (ui->mpressed[CUI_MOUSE_LEFT]) cui__cg_press(g, region, lx, ly);
+        if (o->more_events && ui->mpressed[CUI_MOUSE_RIGHT] && g->rows > 0 && g->cols > 0) cui__cg_right_press(g, region, lx, ly);
         if (region == CUI__CG_HEAD && st->drag == CUI__CG_DRAG_NONE) {
             if (cui__cg_edge_at(g, lx) >= 0) cui__set_cursor(ui, CUI_CURSOR_RESIZE_EW);
             else if (o->sort) { hover_col = cui__cg_col_clamped(g, (double)(lx - g->rn_w)); cui__set_cursor(ui, CUI_CURSOR_HAND); }

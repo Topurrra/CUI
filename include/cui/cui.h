@@ -1946,6 +1946,8 @@ typedef struct cui_cellgrid_opts {
     bool grid_lines;
     cui_cellgrid_edit *edit;         /* non-NULL: cells are editable in place (see below) */
     cui_cellgrid_mark_fn mark;       /* optional: per-cell marks, called for the cells in view (with or without .edit) */
+    bool stable_header;              /* with .sort: the room for the sort arrow is always kept, so a header's text does not move when the pointer is over it */
+    bool more_events;                /* report CUI_CELLGRID_DELETE, _PASTE and _CONTEXT (off: those keys and the right button do nothing) */
 } cui_cellgrid_opts;
 
 enum {
@@ -1954,7 +1956,11 @@ enum {
     CUI_CELLGRID_COPY     = 1 << 2,     /* Ctrl+C with the cell grid focused: copy the selection yourself */
     CUI_CELLGRID_ACTIVATE = 1 << 3,     /* double click or Enter on the cursor cell (with .edit: only on a LOCKED cell) */
     CUI_CELLGRID_RESIZED  = 1 << 4,     /* a column width changed (save col_widths if you keep them) */
-    CUI_CELLGRID_EDITED   = 1 << 5      /* an in-place edit was committed: edit->row/col and edit->buf */
+    CUI_CELLGRID_EDITED   = 1 << 5,     /* an in-place edit was committed: edit->row/col and edit->buf */
+    /* with .more_events: */
+    CUI_CELLGRID_DELETE   = 1 << 6,     /* Delete with the grid focused (not while editing): clear the selection yourself */
+    CUI_CELLGRID_PASTE    = 1 << 7,     /* Ctrl+V with the grid focused (not while editing): read the clipboard yourself */
+    CUI_CELLGRID_CONTEXT  = 1 << 8      /* a right click on a cell (selected first unless it is inside the selection), a row number (the row) or a header (the column): open your menu at cui_mouse_pos */
 };
 /* In-place editing, with .edit set. An editor starts on the cursor cell on a double click on a cell, Enter, F2, or
  * a printable character (which replaces the text, as in a spreadsheet); not on a cell the mark callback flags
@@ -5550,7 +5556,7 @@ typedef struct cui_hex_view_opts {
     cui_size width;            /* default fill */
     float height;              /* default: the rows, up to 320; negative fills the space */
     uint64_t base;             /* address shown for byte 0 in the offset column */
-    int bytes_per_row;         /* 8, 16 (default) or 32 */
+    int bytes_per_row;         /* 8, 16 (default), 32, or 24, 48, 64; negative: as many as fit the width (up to 64) */
     const cui_hex_range *ranges;   /* byte ranges to highlight, each with a tone and a tooltip label */
     int range_count;           /* entries in `ranges`, drawn in order with later ones on top */
     uint8_t *edit;             /* writable bytes to show and overwrite instead of data (usually the same memory), or NULL for read only */

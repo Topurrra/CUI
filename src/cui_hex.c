@@ -47,9 +47,15 @@ static cui__hex_geom cui__hex_make(float cw, int digits, int bpr, bool ascii, bo
 /* The widest layout that fits w: fewer bytes per row first (down to 8), then
  * no ASCII column, then tighter margins, then 4 bytes per row. */
 static cui__hex_geom cui__hex_fit(float cw, int digits, int bpr, bool ascii, float w) {
+    bool ladder = bpr < 0;                /* 24, 48, 64 and "fit" (negative here) step down 64, 48, 32, 24, 16, 8; 8, 16, 32 halve as ever */
+    if (ladder) bpr = -bpr;
     cui__hex_geom g = cui__hex_make(cw, digits, bpr, ascii, false);
     if (w <= 0) return g;
-    while (g.need > w && bpr > 8) { bpr /= 2; g = cui__hex_make(cw, digits, bpr, ascii, false); }
+    while (g.need > w && bpr > 8) {
+        if (ladder) bpr = bpr > 48 ? 48 : bpr > 32 ? 32 : bpr > 24 ? 24 : bpr > 16 ? 16 : 8;
+        else bpr /= 2;
+        g = cui__hex_make(cw, digits, bpr, ascii, false);
+    }
     if (g.need <= w) return g;
     if (ascii) { g = cui__hex_make(cw, digits, 8, false, false); if (g.need <= w) return g; }
     g = cui__hex_make(cw, digits, 8, false, true);
@@ -848,7 +854,9 @@ static cui_hex_result cui__hex_view_ex_body(cui_ctx *ui, const char *id_str, con
     f.fsize = cui__fs(ui, o->size > 0 ? o->size : 12);
     f.row_h = roundf(f.fsize * 1.7f);
     f.cw = cui__text_width(ui, CUI_FONT_MONO, f.fsize, "0000000000000000", 16, true) / 16.0f;
-    f.bpr_req = o->bytes_per_row == 8 || o->bytes_per_row == 32 ? o->bytes_per_row : 16;
+    f.bpr_req = o->bytes_per_row == 8 || o->bytes_per_row == 32 ? o->bytes_per_row
+                : o->bytes_per_row == 24 || o->bytes_per_row == 48 || o->bytes_per_row == 64 ? -o->bytes_per_row
+                : o->bytes_per_row < 0 ? -64 : 16;   /* negative: the ladder (see cui__hex_fit) */
     /* offset digits: enough for the last address, at least 4, an even count */
     uint64_t last_addr = o->base + (f.ncur ? (uint64_t)f.ncur - 1 : 0);
     if (last_addr < o->base) last_addr = UINT64_MAX;   /* wrapped */
