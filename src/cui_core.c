@@ -534,9 +534,120 @@ static bool cui__input_handled(cui_ctx *ui, const cui_input_event *event) {
     cui__poke(ui);
     return true;
 }
+/* ---- Middle-button autoscroll (cui_set_middle_autoscroll) ----
+ * The press is taken only over something that scrolls up and down; while it runs, ui->mx and ui->my stay at the
+ * origin, so the wheel routing (cui__compute_hot) keeps aiming at the area under the marker, and each frame adds wheel
+ * lines for the distance (cui__autoscroll_step). Lines go out in thirds, the smallest step every wheel reader keeps:
+ * a terminal or a code editor moves one text line for a third, a scroll area 15 points that it eases. */
+
+#define CUI__AUTOSCROLL_STILL 10.0f   /* points around the origin where nothing scrolls */
+
+static void cui__autoscroll_stop(cui_ctx *ui) {
+    if (!ui->autoscroll.active) return;
+    ui->autoscroll.active = ui->autoscroll.held = ui->autoscroll.moved = false;
+    ui->autoscroll.carry = 0;
+    ui->mx = ui->autoscroll.px; ui->my = ui->autoscroll.py;   /* the rest of the UI sees the pointer where it is again */
+    cui__poke(ui);
+}
+
+void cui_set_middle_autoscroll(cui_ctx *ui, bool on) {
+    if (!ui) return;
+    ui->autoscroll.enabled = on;
+    if (!on) cui__autoscroll_stop(ui);
+}
+
+bool cui_middle_autoscroll_active(cui_ctx *ui) { return ui && ui->autoscroll.active; }
+
+/* Something under the point that scrolls up and down, from the latest frame's hits, top first as the wheel's own
+ * routing reads them: a popover or a modal over it hides it. */
+static bool cui__autoscroll_can_start(cui_ctx *ui, float x, float y) {
+    const cui_hit *hits = ui->in_frame ? ui->prev_hits : ui->hits;   /* between frames the lists hold the last frame */
+    int count = ui->in_frame ? ui->prev_hit_count : ui->hit_count;
+    for (int i = count - 1; i >= 0; i--) {
+        const cui_hit *h = &hits[i];
+        if (!cui__rect_contains(h->rect, x, y)) continue;
+        if (h->flags & (CUI_HIT_WHEEL_UP | CUI_HIT_WHEEL_DOWN)) return true;
+        if (h->flags & CUI_NF_SCROLL_Y) {
+            const cui_scroll_state *ss = cui__state_lazy(ui, h->id, sizeof *ss, false);
+            if (ss && ss->content_h > ss->view_h + 0.5f) return true;
+        }
+        if (h->flags & (CUI_NF_BLOCKER | CUI_NF_HIT_OPAQUE)) return false;
+    }
+    return false;
+}
+
+/* A mouse button while autoscroll is on: true when it was taken (starts, ends or belongs to the autoscroll). */
+static bool cui__autoscroll_button(cui_ctx *ui, cui_mouse_button b, bool down) {
+    if (!down && ui->autoscroll.stop_release[b]) {   /* the release of the click that ended it */
+        ui->autoscroll.stop_release[b] = false;
+        return true;
+    }
+    if (ui->autoscroll.active) {
+        if (b == CUI_MOUSE_MIDDLE && !down && ui->autoscroll.held) {
+            ui->autoscroll.held = false;
+            if (ui->autoscroll.moved) cui__autoscroll_stop(ui);   /* held and moved: letting go ends it */
+            return true;                                          /* a click: it keeps going until the next one */
+        }
+        if (down) {
+            cui__autoscroll_stop(ui);
+            ui->autoscroll.stop_release[b] = true;
+            return true;
+        }
+        return !ui->mdown[b];   /* a button held from before it started still lets go */
+    }
+    if (b != CUI_MOUSE_MIDDLE || !down || !ui->autoscroll.enabled || ui->mdown[b] || !ui->mouse_inside ||
+        !cui__autoscroll_can_start(ui, ui->mx, ui->my)) return false;
+    ui->autoscroll.active = ui->autoscroll.held = true;
+    ui->autoscroll.moved = false;
+    ui->autoscroll.ox = ui->autoscroll.px = ui->mx;
+    ui->autoscroll.oy = ui->autoscroll.py = ui->my;
+    ui->autoscroll.carry = 0;
+    cui__poke(ui);
+    return true;
+}
+
+/* Before the frame's wheel routing: wheel lines for the time since the last frame, at a speed that grows with the
+ * pointer's distance above or below the origin; and the next frame, while it is outside the still zone. */
+static void cui__autoscroll_step(cui_ctx *ui) {
+    if (!ui->autoscroll.active) return;
+    float d = ui->autoscroll.py - ui->autoscroll.oy, e = fabsf(d) - CUI__AUTOSCROLL_STILL;
+    if (e <= 0) { ui->autoscroll.carry = 0; return; }   /* at rest: no frames */
+    float points = 3.0f * e + 0.01f * e * e;             /* a second: 140 at 50 points away, 940 at 200, 2700 at 400 */
+    float dt = CUI_MIN(ui->dt, 0.05f);                   /* the first frame after a rest takes one short step */
+    ui->autoscroll.carry += (d < 0 ? 1.0f : -1.0f) * points / 48.0f * dt;   /* +dy scrolls up; a wheel line is ~48 points */
+    float steps = truncf(ui->autoscroll.carry * 3.0f) / 3.0f;
+    if (steps != 0) { ui->scroll_dy += steps; ui->autoscroll.carry -= steps; }
+    ui->animating = true;
+}
+
+/* After the frame is painted: the marker at the origin, over everything, and the up-down pointer. */
+static void cui__autoscroll_paint(cui_ctx *ui) {
+    if (!ui->autoscroll.active) return;
+    float x = ui->autoscroll.ox, y = ui->autoscroll.oy, r = 13.0f;
+    cui_rect box = { x - r, y - r, r * 2, r * 2 };
+    cui_draw_shadow(ui, box, CUI_CORNERS(r), 8, 0, (cui_vec2){ 0, 2 }, cui__rgba(0, 0, 0, 70));
+    cui_draw_rect_border(ui, box, CUI_CORNERS(r), CUI_C(ui, SURFACE_RAISED), CUI_C(ui, BORDER_STRONG), 1);
+    cui_color ink = CUI_C(ui, FOREGROUND), dim = CUI_C(ui, TEXT_MUTED);
+    float d = ui->autoscroll.py - ui->autoscroll.oy;   /* the arrow it scrolls toward stays bright, the other dims */
+    cui_color up = d > CUI__AUTOSCROLL_STILL ? dim : ink, dn = d < -CUI__AUTOSCROLL_STILL ? dim : ink;
+    cui_vec2 tu[3] = { { x, y - 9 }, { x + 4.5f, y - 4 }, { x - 4.5f, y - 4 } };
+    cui_vec2 td[3] = { { x - 4.5f, y + 4 }, { x + 4.5f, y + 4 }, { x, y + 9 } };
+    cui_draw_polygon(ui, tu, 3, up);
+    cui_draw_polygon(ui, td, 3, dn);
+    cui_draw_circle(ui, (cui_vec2){ x, y }, 1.5f, ink);
+    ui->cursor = CUI_CURSOR_RESIZE_NS;
+}
+
 void cui_input_mouse_move(cui_ctx *ui, float x, float y) {
     const cui_input_event event = { .kind = CUI_INPUT_MOUSE_MOVE, .position = {x, y} };
     if (cui__input_handled(ui, &event)) return;
+    if (ui->autoscroll.active) {   /* the pointer sets the speed; the UI keeps seeing the origin */
+        float dx = x - ui->autoscroll.ox, dy = y - ui->autoscroll.oy;
+        if (ui->autoscroll.held && dx * dx + dy * dy > CUI__AUTOSCROLL_STILL * CUI__AUTOSCROLL_STILL) ui->autoscroll.moved = true;
+        if (x != ui->autoscroll.px || y != ui->autoscroll.py) cui__poke(ui);
+        ui->autoscroll.px = x; ui->autoscroll.py = y;
+        return;
+    }
     if (x != ui->mx || y != ui->my || !ui->mouse_inside) cui__poke(ui);
     ui->mx = x; ui->my = y; ui->mouse_inside = true;
 }
@@ -544,6 +655,7 @@ void cui_input_mouse_move(cui_ctx *ui, float x, float y) {
 void cui_input_mouse_leave(cui_ctx *ui) {
     const cui_input_event event = { .kind = CUI_INPUT_MOUSE_LEAVE };
     if (cui__input_handled(ui, &event)) return;
+    cui__autoscroll_stop(ui);   /* nothing would come to say where the pointer went */
     ui->mouse_inside = false;
     ui->mx = ui->my = -1e6f;
     cui__poke(ui);
@@ -568,6 +680,7 @@ void cui_input_mouse_button(cui_ctx *ui, cui_mouse_button b, bool down) {
     if ((int)b < 0 || (int)b > 2) return;
     const cui_input_event event = { .kind = CUI_INPUT_MOUSE_BUTTON, .button = b, .down = down };
     if (cui__input_handled(ui, &event)) return;
+    if ((ui->autoscroll.enabled || ui->autoscroll.stop_release[b]) && cui__autoscroll_button(ui, b, down)) return;
     cui__poke(ui);
     if (down && !ui->mdown[b]) {
         ui->mpressed[b] = true;
@@ -689,6 +802,10 @@ void cui_input_key(cui_ctx *ui, cui_key key, bool down, int mods) {
     const cui_input_event event = { .kind = CUI_INPUT_KEY, .key = key, .down = down, .mods = mods };
     if (down && key != CUI_KEY_NONE) ui->typed_seq++;
     if (cui__input_handled(ui, &event)) return;
+    if (ui->autoscroll.active && key == CUI_KEY_ESCAPE) {   /* Escape ends the autoscroll and goes no further */
+        if (down) cui__autoscroll_stop(ui);
+        return;
+    }
     /* Keep legacy modifier sampling unchanged outside opt-in dispatch. */
     int previous_mods = ui->mods;
     cui__key_state(ui, &event);
@@ -753,6 +870,7 @@ void cui_input_focus(cui_ctx *ui, bool focused) {
     if (cui__input_handled(ui, &event)) return;
     ui->window_focused = focused;
     if (!focused) {
+        cui__autoscroll_stop(ui);   /* no more pointer moves come to an inactive window */
         memset(ui->kdown, 0, sizeof ui->kdown);
         memset(ui->component_input.blocked_keys, 0, sizeof ui->component_input.blocked_keys);
         /* a held left button counts as released where the pointer was last seen */
@@ -1150,6 +1268,7 @@ void cui_begin_frame(cui_ctx *ui, float dt) {
     ui->active_focus_scope = 0;
     ui->focus_scope_depth = 0;
 
+    cui__autoscroll_step(ui);   /* its wheel lines, routed below like the wheel's */
     cui__compute_hot(ui);
     if (ui->active && !ui->mdown[0] && !ui->mreleased[0] && !ui->mpressed[0]) ui->active = 0;
 
@@ -1283,6 +1402,7 @@ void cui_end_frame(cui_ctx *ui) {
     cui__note_layers(ui);
     CUI__PROBE(CUI_PROBE_PAINT);
     cui__paint(ui);
+    cui__autoscroll_paint(ui);
     CUI__PROBE(CUI_PROBE_PAINT_END);
 
     ui->edit_prev = ui->edit != NULL;

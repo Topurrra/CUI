@@ -510,6 +510,15 @@ CUI_API cui_accent cui_get_accent(cui_ctx *ui);
  * changes through cui_set_theme/cui_set_accent animate smoothly. */
 CUI_API cui_theme *cui_theme_get(cui_ctx *ui);
 CUI_API void cui_set_reduced_motion(cui_ctx *ui, bool reduced);
+/* Middle-button autoscroll, off by default, as in browsers: press the middle button (the wheel) over anything that
+ * scrolls up and down (a scroll area, a code editor, a text area, a terminal) and a round marker shows where it went
+ * down; move the pointer above or below the marker and that area scrolls, faster the further away the pointer is.
+ * Hold the button and move to scroll while held (letting go ends it), or click it and move (then any click or Escape
+ * ends it). While it runs the pointer stays at the marker for the rest of the UI (hover does not follow it) and the
+ * clicks and Escape that end it go no further. A middle press anywhere else (a tab, a button, a sideways strip) goes
+ * to the UI as before, so a middle click still closes a tab. Off: the middle button is passed on untouched. */
+CUI_API void cui_set_middle_autoscroll(cui_ctx *ui, bool on);
+CUI_API bool cui_middle_autoscroll_active(cui_ctx *ui);   /* the marker is up (for tests and status lines) */
 /* Layer cache, off by default. On, a popover, menu, dialog, sheet or command palette that is
  * opening or closing is drawn as a group (cui_draw_data.groups): the software renderer draws
  * it once into a bitmap and then blends that bitmap, scaled, moved and faded, on each frame

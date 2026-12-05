@@ -963,6 +963,18 @@ struct cui_ctx {
         float first_x, first_y, last_x, last_y;
     } pending_clicks;               /* input collected before the frame clock advances */
     float scroll_dx, scroll_dy;
+    /* cui_set_middle_autoscroll: the middle button pressed over something that scrolls, then the pointer moved
+     * away from that point, scrolls it faster the further away it is (cui_core.c, "Middle-button autoscroll") */
+    struct {
+        bool enabled;               /* the app turned it on (off by default) */
+        bool active;                /* scrolling from the origin now */
+        bool held;                  /* the middle button is still down from the press that started it */
+        bool moved;                 /* the pointer left the still zone while held: the release ends it */
+        bool stop_release[3];       /* a button press that ended it: its release is swallowed too */
+        float ox, oy;               /* the origin, where the middle button went down, in points */
+        float px, py;               /* the pointer itself (mx, my stay at the origin while active) */
+        float carry;                /* wheel lines not yet given to the scroll area */
+    } autoscroll;
     /* multi-touch; fingers land in slot 0..CUI_TOUCH_MAX-1 as the platform
      * reports them, and the per-frame pressed/released flags reset each frame */
     bool tdown[CUI_TOUCH_MAX], tpressed[CUI_TOUCH_MAX], treleased[CUI_TOUCH_MAX];

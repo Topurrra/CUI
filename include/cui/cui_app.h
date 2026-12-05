@@ -170,6 +170,16 @@ typedef struct cui_app_desc {
      * bar stays and cui_title_bar is a bar without window buttons.
      * Default: the system's title bar. */
     bool custom_title_bar;
+    /* Windows, with custom_titlebar: the band along each edge that resizes the window is as wide as a system window's
+     * sizing border (SM_CXSIZEFRAME + SM_CXPADDEDBORDER at the window's DPI: 8 pixels at 100%, 12 at 150%), and each
+     * corner reaches twice that far along both of its edges, so the window is as easy to catch as one with the
+     * system's frame. Nothing drawn moves. Off: a 6-point band, as before. Ignored elsewhere. */
+    bool wide_resize_border;
+    /* Windows 11, with custom_titlebar: rounded corners (DWMWA_WINDOW_CORNER_PREFERENCE = round, which a window
+     * without the system's frame does not get by itself) and the thin system outline around the window in the
+     * theme's border color (DWMWA_BORDER_COLOR), following the theme and its changes. Off: as before. Ignored before
+     * Windows 11 and elsewhere. */
+    bool rounded_frame;
 } cui_app_desc;
 
 /* What cui_app_desc.hit_test returns. */
