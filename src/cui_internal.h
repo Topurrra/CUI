@@ -874,6 +874,10 @@ struct cui_ctx {
     /* set with it, so text draws emoji in place: at s, the bytes of an emoji the emoji font
      * draws (0 for none); with r, draws that emoji in r (cui_text.c measures and calls it) */
     int (*emoji_text)(cui_ctx *ui, const char *s, int len, const cui_rect *r, float alpha);
+    /* cui_emoji_text_style: emoji in text drawn this much bigger (0 = 1), and a flag or keycap the emoji font lacks
+     * drawn as letters in a small chip (false: as before, nothing) */
+    float emoji_text_scale;
+    bool emoji_text_chips;
     /* set by cui_font_use_system_fallback (cui_sysfont.c): for a character no font of the app has, what 0
      * looks it up in the system fonts of its script (the internal font index, glyph in *gi; -1 for none)
      * and what 2 lets the fonts go when the context does */
