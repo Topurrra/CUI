@@ -2707,6 +2707,12 @@ CUI_API void cui_code_editor_add_selection(cui_ctx *ui, const char *id, int anch
 /* Every selection as of the editor's last frame, in order of position: up to cap of them into anchors[] and cursors[]
  * (either may be NULL). Returns how many there are (1 without .multi_cursor). */
 CUI_API int cui_code_editor_selections(cui_ctx *ui, const char *id, int *anchors, int *cursors, int cap);
+/* Undo group (opt in): while open, every edit the editor makes, keys, typing, paste, cui_code_editor_edit, however many
+ * frames apart, is part of ONE undo step with the first one (a macro replay is a single Ctrl+Z). open = true starts a
+ * group at the next edit; false closes it. Typing before and after the group never joins it, an undo inside it ends
+ * its joining (the next edit starts a step of its own). Close it, or the editor keeps joining. Never called: nothing
+ * changes. */
+CUI_API void cui_code_editor_undo_group(cui_ctx *ui, const char *id, bool open);
 /* On the editor's next frame: replace bytes [start, end) with text as ONE undoable edit
  * (through the editor's own edit path), then select [sel_anchor, sel_cursor] in the new text;
  * both negative puts the caret after the inserted text; one negative takes the other's value.

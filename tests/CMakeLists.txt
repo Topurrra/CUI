@@ -453,6 +453,9 @@ add_test(NAME cui_test_editor_multi COMMAND cui_test_editor_multi)
 add_executable(cui_test_editor_fold_multi test_editor_fold_multi.c)   # several cursors with folding and the minimap
 target_link_libraries(cui_test_editor_fold_multi PRIVATE cui::cui)
 add_test(NAME cui_test_editor_fold_multi COMMAND cui_test_editor_fold_multi)
+add_executable(cui_test_editor_undo_group test_editor_undo_group.c)   # an undo group: many frames of edits, one undo step
+target_link_libraries(cui_test_editor_undo_group PRIVATE cui::cui)
+add_test(NAME cui_test_editor_undo_group COMMAND cui_test_editor_undo_group)
 
 add_executable(cui_test_floating_layers test_floating_layers.c)
 target_link_libraries(cui_test_floating_layers PRIVATE cui::cui)

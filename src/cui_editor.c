@@ -162,7 +162,8 @@ typedef struct {
     int aff_pos;                /* a caret at this byte, on a row boundary, shows at the end of the row above (End, a click past the end) */
     cui__ed_ix ix;
     cui__ed_hist hist;
-    unsigned gen;               /* counts changes to the text: the bracket pair below is for one */
+    bool ugroup, ugroup_on;     /* cui_code_editor_undo_group: a group is open; its first edit has been made */
+    unsigned gen;              /* counts changes to the text: the bracket pair below is for one */
     unsigned br_gen; int br_at, br_a, br_b;
     bool br_ok;
     bool sp_on;                 /* cui_code_editor_splice: bytes [sp_a, sp_b0) of the text this index is for are now [sp_a, sp_b1); applied on the next frame */
@@ -1385,6 +1386,10 @@ static char *cui__ed_record(cui__ed *E, int a, int b, int m, int kind, char *own
     cui_edit_state *e = &E->st->ed;
     bool merge = !own && ui->time - e->last_edit < 1.0 && h->pos > 0 && !h->r[h->pos - 1].ins && h->pos == h->n && kind == e->last_kind && kind != 3 && e->cursor == e->last_cursor;
     if (E->mjoin && !own && h->pos > 0 && h->pos == h->n && !h->r[h->pos - 1].ins) merge = true;   /* several cursors: one step */
+    /* an open undo group: every edit after its first is part of that step */
+    bool grp = E->st->ugroup && E->st->ugroup_on && h->pos > 0 && h->pos == h->n;
+    if (grp && !own && !h->r[h->pos - 1].ins) merge = true;
+    if (E->st->ugroup) E->st->ugroup_on = true;
     e->last_edit = ui->time;
     e->last_kind = kind;
     for (int i = h->pos; i < h->n; i++) { h->bytes -= (size_t)(h->r[i].del_n + h->r[i].ins_n); cui__ed_rec_free(ui, &h->r[i]); }
@@ -1407,9 +1412,10 @@ static char *cui__ed_record(cui__ed *E, int a, int b, int m, int kind, char *own
             q->del_n += del;
             return d + q->del_n;
         }
-    } else {
+    } else if (!grp) {
         h->group = (h->n ? h->r[h->n - 1].group : 0) + 1;
     }
+    if (grp) h->group = h->r[h->n - 1].group;   /* a merge that found nothing to grow: a record of the same step */
     CUI__GROW(ui, h->r, h->n, h->cap, 1);
     cui__ed_rec *q = &h->r[h->n++];
     q->at = a; q->del_n = del; q->ins_n = m;
@@ -1489,6 +1495,10 @@ static bool cui__ed_replace_x(cui__ed *E, int a, int b, const char *t, int n, in
         bool merge = ui->time - e->last_edit < 1.0 && kind == e->last_kind && kind != 3 && e->cursor == e->last_cursor &&
                      st->doc_mine == rev && st->doc_seen == rev;
         if (E->mjoin) merge = true;   /* several cursors: one step */
+        if (st->ugroup) {   /* an open undo group: its edits after the first join its step */
+            if (st->ugroup_on && cui_text_doc_can_undo(E->doc)) merge = true;
+            st->ugroup_on = true;
+        }
         e->last_edit = ui->time;
         e->last_kind = kind;
         char *give = own && *own && t == *own && m >= CUI__ED_KEEP_BYTES ? *own : NULL;   /* a big text of the caller's own: the document takes it */
@@ -3559,6 +3569,13 @@ void cui_code_editor_select(cui_ctx *ui, const char *id, int anchor, int cursor)
     s->pend_sel = true;
     s->pend_a = anchor; s->pend_c = cursor;
     ui->animating = true;
+}
+
+void cui_code_editor_undo_group(cui_ctx *ui, const char *id, bool open) {
+    cui__ed_state *s = cui__ed_get(ui, id);
+    s->ugroup = open;
+    s->ugroup_on = false;
+    s->ed.last_edit = 0;   /* typing before or after the group is not part of it */
 }
 
 void cui_code_editor_edit(cui_ctx *ui, const char *id, int start, int end, const char *text, int sel_anchor, int sel_cursor) {
