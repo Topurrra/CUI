@@ -7551,6 +7551,52 @@ CUI_API const cui_draw_data *cui_get_draw_data(cui_ctx *ui);
 #define cui_selection_bar(ui, id, count, actions, n, ...) cui_selection_bar_ex((ui), (id), (count), (actions), (n), CUI__OPTS(cui_selection_bar_opts, __VA_ARGS__))
 #endif /* !__cplusplus */
 
+/* ---- Link graph ---- */
+
+/* Things that link to each other (notes and their links, pages, people) as dots and lines, placed by a force
+ * simulation the way note apps draw a vault: linked dots pull together, all dots push apart, loose ones stay near
+ * the middle. A dot grows with its number of links. Hovering a dot lights it and its links and dims the rest; labels
+ * fade in as you zoom in, hubs first, and never cover each other. The wheel zooms around the pointer, dragging the
+ * canvas pans, dragging a dot moves it (the rest follows), a click selects, a double click activates. With the graph
+ * focused, the arrows move to the nearest dot that way (a linked one first), Enter activates, + and - zoom, F fits
+ * and Esc clears. The simulation cools down and stops: a settled graph asks for no frames. When the graph changes,
+ * dots keep their places by label and new ones start beside a linked dot. */
+typedef struct cui_link_node {
+    const char *label;
+    cui_tone tone;             /* the dot's color; 0: a quiet gray (hovered and selected dots take the accent) */
+    float weight;              /* the dot's size; 0: from its number of links */
+} cui_link_node;
+typedef struct cui_link_graph_opts {
+    int _;
+    cui_size width;            /* zero: fill */
+    cui_size height;           /* zero: 360 points; CUI_FILL works */
+    int *selected;             /* the selected dot or -1, kept by you (the current note); `NULL` keeps it in the component */
+    const char *filter;        /* dots whose label does not contain it (any case) fade, with their labels; `NULL` or "": none */
+    const float *start;        /* x, y per dot (2 * node_count floats) to place the dots at when the graph changes, e.g.
+                                  settled by cui_link_graph_layout on a worker: the graph then starts settled. `NULL`:
+                                  places kept by label, new dots simulated in */
+    float label_zoom;          /* the zoom at which every label shows; 0: 1. They fade in from about 0.65 of it */
+    bool borderless;           /* no border or rounded corners, to fill a pane */
+    const char *empty_text;    /* shown with no dots; `NULL`: "Nothing to show" */
+} cui_link_graph_opts;
+typedef struct cui_link_graph_result {
+    int clicked;               /* dot clicked this frame, or -1 */
+    int activated;             /* dot double-clicked or chosen with Enter this frame, or -1 */
+    int hovered;               /* dot under the pointer, or -1 */
+    bool settling;             /* the simulation is still moving the dots (frames are being asked for) */
+} cui_link_graph_result;
+CUI_API cui_link_graph_result cui_link_graph_ex(cui_ctx *ui, const char *id, const cui_link_node *nodes, int node_count,
+                                                const cui_graph_edge *edges, int edge_count, const cui_link_graph_opts *opts);
+/* The same simulation without a context or a window, safe on any thread: xy holds x, y per dot (all zeros: a spiral
+ * start) and gets the settled places. heat is how hot it starts (0 or 1: from scratch; 0.3: polishing places that are
+ * nearly right). Returns the ticks it took (about 300 from scratch), -1 when out of memory. */
+CUI_API int cui_link_graph_layout(float *xy, int node_count, const cui_graph_edge *edges, int edge_count, float heat);
+/* Where dot `node` of the link graph `id` was drawn last frame, in points; false when it was not drawn. */
+CUI_API bool cui_link_graph_node_pos(cui_ctx *ui, const char *id, int node, cui_vec2 *out);
+#ifndef __cplusplus
+#define cui_link_graph(ui, id, nodes, n, edges, ne, ...) cui_link_graph_ex((ui), (id), (nodes), (n), (edges), (ne), CUI__OPTS(cui_link_graph_opts, __VA_ARGS__))
+#endif
+
 #ifdef __cplusplus
 }
 #endif

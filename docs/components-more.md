@@ -1707,6 +1707,23 @@ cui_graph_view(ui, "deps", nodes, 3, edges, 2, .selected = &selected, .height = 
 
 Each edge points into a later layer. A cycle is broken for the layout but still drawn. An edge that skips layers is routed between the nodes, not through them, and the order within each layer is chosen to cross fewer edges. Hovering or selecting a node lights up what it depends on and what depends on it, and dims the rest. The wheel zooms around the pointer, including when the graph is inside a zoomed node editor card. Dragging pans, a click selects, and a double click activates. With the graph focused, the arrows move along edges or to the neighbour in the same layer, + and - zoom, F fits, and Esc clears. `top_down` stacks the layers instead of placing them side by side. The layout runs once when the graph changes: 400 nodes with 900 edges take about 20 ms.
 
+### Link graph
+
+Things that link to each other, such as notes and their links, as dots and lines placed by a force simulation, the way note apps draw a vault.
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="images/components/link-graph-dark.png"><img src="images/components/link-graph.png" alt="Link graph"></picture>
+
+```c
+static const cui_link_node notes[] = { { "Home" }, { "Projects" }, { "Reading list" } };
+static const cui_graph_edge links[] = { { 0, 1 }, { 0, 2 } };
+cui_link_graph_result r = cui_link_graph(ui, "graph", notes, 3, links, 2, .selected = &current, .filter = filter);
+if (r.clicked >= 0) open_note(r.clicked);
+```
+
+Linked dots pull together, every dot pushes the others away, and loose dots stay near the middle. A dot grows with its number of links (or `weight`). Hovering a dot lights it, its links and its neighbours and dims the rest. Labels fade in as you zoom in, hubs first, and a label never covers another one, so a big graph stays calm. `filter` fades the dots whose label does not contain the text. The wheel zooms around the pointer, dragging the canvas pans, and dragging a dot moves it while the rest follows. A click selects and a double click activates. With the graph focused, the arrows move to the nearest dot in that direction (a linked one first), Enter activates, + and - zoom, F fits, and Esc clears.
+
+The simulation runs a few steps a frame, fewer for big graphs, and cools down until it stops. A settled graph asks for no frames. When the graph changes, the dots keep their places by label and new dots start beside a linked dot, so a rescan barely moves anything. For big graphs, settle the places first on a worker with `cui_link_graph_layout`, which needs no context and runs on any thread, and pass them as `start`. The graph then opens already settled. Measured on the test machine (release build, `cui_test_link_graph`), 2000 dots with 4000 links take about 300 ticks of about 1 ms each from scratch.
+
 ### Network waterfall
 
 HTTP requests as a table with a timing bar each.
