@@ -227,6 +227,10 @@ float cui__text_min_width(cui_ctx *ui, cui_font font, float size, const char *te
 /* Draw single line text with top-left at pos (points). */
 void cui__draw_text_line(cui_ctx *ui, cui_font font, float size, float x, float y, cui_color color,
                          const char *text, int len, bool tabular);
+/* One column of width cw per code point (the code editor): a run with a glyph from a system font (cui_font_use_system_fallback)
+ * is drawn with those glyphs centred in their columns; false (nothing drawn) when it has none: draw it as before. */
+bool cui__draw_text_cells_sys(cui_ctx *ui, cui_font font, float size, float x, float y, float cw, cui_color color,
+                              const char *t, int n);
 /* Terminal cells with ligatures (cui_vt_look.ligatures / .font_features; needs CUI__SHAPER, else false). Set up for
  * the font and the features of this view: true when its ASCII runs must be drawn with cui__draw_cells (the font has
  * ligatures, or a feature it has was asked for); false: draw them as before. */

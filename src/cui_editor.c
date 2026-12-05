@@ -2956,7 +2956,10 @@ static void cui__ed_run(cui_ctx *ui, const cui__ed_paint *p, const char *s, int 
             while (c2 < p->vc0 && i2 < j) { i2 = cui__utf8_next(s, j, i2); c2++; }
             int j2 = i2, c3 = c2;
             while (j2 < j && c3 < p->vc1) { j2 = cui__utf8_next(s, j, j2); c3++; }
-            if (j2 > i2) cui__draw_text_line(ui, CUI_FONT_MONO, p->size, x0 + (float)(c2 - p->cb) * p->cw, y, c, s + i2, j2 - i2, true);
+            float tx = x0 + (float)(c2 - p->cb) * p->cw;
+            /* letters from a system font (Georgian, Cyrillic, CJK... with cui_font_use_system_fallback) keep to their columns */
+            if (j2 > i2 && !cui__draw_text_cells_sys(ui, CUI_FONT_MONO, p->size, tx, y, p->cw, c, s + i2, j2 - i2))
+                cui__draw_text_line(ui, CUI_FONT_MONO, p->size, tx, y, c, s + i2, j2 - i2, true);
         }
         col = cj;
         i = j;
