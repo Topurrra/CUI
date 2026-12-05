@@ -215,6 +215,7 @@ bool cui_menu_begin(cui_ctx *ui, const char *label, const cui_menu_opts *o) {
     cui_button_opts bo;
     memset(&bo, 0, sizeof bo);
     bo.variant = o->variant;
+    bo.size = o->size;
     bo.icon = o->icon;
     bo.selected = open;
     bool clicked;
@@ -227,6 +228,7 @@ bool cui_menu_begin(cui_ctx *ui, const char *label, const cui_menu_opts *o) {
     }
     /* menu triggers answer presses with color, not scale: the menu anchors to them */
     ui->nodes[ui->last_node].scale = 1.0f;
+    if (o->radius > 0) ui->nodes[ui->last_node].radius = CUI_CORNERS(o->radius);
     cui_id anchor = ui->last_id;
     bool key_activate = ui->focus == anchor && ui->focus_visible && (cui_key_pressed(ui, CUI_KEY_ENTER) || cui_key_pressed(ui, CUI_KEY_SPACE));
     if (clicked && p && !(p->open && key_activate)) {   /* Enter on an open menu picks the item */

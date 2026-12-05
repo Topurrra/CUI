@@ -935,8 +935,17 @@ static void cui__composer_editor(cui_ctx *ui, const cui__cmp_ids *ids, cui__cmp_
     cui_button_opts bo;
     memset(&bo, 0, sizeof bo);
     bo.variant = CUI_BUTTON_OUTLINE; bo.size = CUI_SIZE_SM; bo.tooltip = "Attach files";
-    if (cui_icon_button_ex(ui, CUI_ICON_PLUS, &bo)) *result |= CUI_COMPOSER_ATTACH;
-    ui->nodes[ui->last_node].radius = CUI_CORNERS(ui->theme.radius_surface - 10);   /* concentric with the composer (pad 10) */
+    if (o->attach_menu) {   /* the + opens the app's menu */
+        cui_menu_opts mo;
+        memset(&mo, 0, sizeof mo);
+        mo.icon = CUI_ICON_PLUS; mo.icon_only = true; mo.variant = CUI_BUTTON_OUTLINE; mo.size = CUI_SIZE_SM;
+        mo.placement = CUI_PLACE_TOP_START; mo.radius = ui->theme.radius_surface - 10;
+        if (cui_menu_begin(ui, "Attach", &mo)) { o->attach_menu(ui, o->toolbar_user); cui_menu_end(ui); }
+    } else {
+        if (cui_icon_button_ex(ui, CUI_ICON_PLUS, &bo)) *result |= CUI_COMPOSER_ATTACH;
+        ui->nodes[ui->last_node].radius = CUI_CORNERS(ui->theme.radius_surface - 10);   /* concentric with the composer (pad 10) */
+    }
+    if (o->after_attach) o->after_attach(ui, o->toolbar_user);
     if (o->models && o->model_count > 0) {
         cui_model_picker_opts mo;
         memset(&mo, 0, sizeof mo);

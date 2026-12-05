@@ -10640,6 +10640,50 @@ static void test_composer_focus(void) {
     cui_destroy(ui);
 }
 
+/* the composer's opt-in toolbar hooks: the + opens the app's menu, and the app's own button sits right after it */
+typedef struct { char draft[64]; int flags, menu_calls, after_calls, emo_clicks, picked; } ctool_ctx;
+static void ctool_menu(cui_ctx *ui, void *u) {
+    ctool_ctx *c = u;
+    c->menu_calls++;
+    if (cui_menu_item(ui, "File...")) c->picked = 1;
+    if (cui_menu_item(ui, "Folder...")) c->picked = 2;
+}
+static void ctool_after(cui_ctx *ui, void *u) {
+    ctool_ctx *c = u;
+    c->after_calls++;
+    if (cui_icon_button(ui, CUI_ICON_SMILE, .size = CUI_SIZE_SM, .variant = CUI_BUTTON_GHOST, .tooltip = "Emoji")) c->emo_clicks++;
+}
+static void build_ctool(cui_ctx *ui, void *u) {
+    ctool_ctx *c = u;
+    cui_column(ui, .pad = 20, .gap = 10, .width = CUI_PX(500), .height = CUI_PX(300), .justify = CUI_JUSTIFY_END) {
+        c->flags |= cui_chat_composer(ui, "comp", c->draft, sizeof c->draft, .attach_menu = ctool_menu, .after_attach = ctool_after, .toolbar_user = c, .mic = true);
+    }
+}
+
+static void test_composer_toolbar(void) {
+    printf("composer: + opens the app's menu, the app's button follows it\n");
+    cui_ctx *ui = new_ctx();
+    ctool_ctx c;
+    memset(&c, 0, sizeof c);
+    run(ui, build_ctool, &c, 3);
+    CHECK(c.after_calls > 0 && c.menu_calls == 0);   /* the menu's items are built only while it is open */
+    cui_rect box = rect_of(ui, cui_make_id(ui, "comp"));
+    CHECK(box.w > 0);
+    float bx = box.x + 10 + 16, by = box.y + box.h - 10 - 16;   /* the + */
+    click_at(ui, build_ctool, &c, bx, by);
+    run(ui, build_ctool, &c, 3);
+    CHECK(c.menu_calls > 0);
+    CHECK(!(c.flags & CUI_COMPOSER_ATTACH));          /* the + is the menu now, not an attach request */
+    key(ui, build_ctool, &c, CUI_KEY_ESCAPE, 0);
+    run(ui, build_ctool, &c, 3);
+    int before = c.menu_calls;
+    run(ui, build_ctool, &c, 2);
+    CHECK(c.menu_calls == before);                    /* closed again */
+    click_at(ui, build_ctool, &c, bx + 6 + 32, by);   /* the button after the + */
+    CHECK(c.emo_clicks == 1);
+    cui_destroy(ui);
+}
+
 /* tool panels: inspector and log console ------------------------------- */
 
 typedef struct {
@@ -18752,6 +18796,7 @@ int main(void) {
     test_tab_step();
     test_ai();
     test_composer_focus();
+    test_composer_toolbar();
     test_text_capacity();
     test_dialog();
     test_dialog_escape_after_edit();

@@ -2610,7 +2610,7 @@ if (ev & CUI_COMPOSER_STOP) stop();
 if (ev & CUI_COMPOSER_REMOVE) remove_file(removed);
 ```
 
-The text area grows with its content up to `max_lines`, then scrolls. Enter sends and Shift+Enter starts a new line. Ctrl+V (Cmd+V) in the text also returns `CUI_COMPOSER_PASTE`: the text is pasted as usual, and an app can take a picture from the clipboard as an attachment. `cui_png_encode` (in `cui_render.h`) turns pixels into PNG bytes in memory for that. Send stays disabled while the draft is empty, and while `busy` it becomes a stop button. The model picker can also be used alone: `cui_model_picker(ui, "model", models, n, &model)`. With `mic` the composer also records voice messages: see [Voice recorder](#voice-recorder).
+The text area grows with its content up to `max_lines`, then scrolls. Enter sends and Shift+Enter starts a new line. Ctrl+V (Cmd+V) in the text also returns `CUI_COMPOSER_PASTE`: the text is pasted as usual, and an app can take a picture from the clipboard as an attachment. `cui_png_encode` (in `cui_render.h`) turns pixels into PNG bytes in memory for that. Send stays disabled while the draft is empty, and while `busy` it becomes a stop button. The model picker can also be used alone: `cui_model_picker(ui, "model", models, n, &model)`. With `mic` the composer also records voice messages: see [Voice recorder](#voice-recorder). Two opt-in hooks shape the toolbar: `attach_menu(ui, user)` turns the + into a menu that the function fills with `cui_menu_item` calls (no `CUI_COMPOSER_ATTACH` then), and `after_attach(ui, user)` draws the app's own controls right after the +; both get `toolbar_user`.
 
 ### Suggestions, response actions and the context meter
 
