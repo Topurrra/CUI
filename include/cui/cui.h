@@ -1588,6 +1588,11 @@ CUI_API int cui_pattern_meter_ex(cui_ctx *ui, const char *id, const cui_meter_pa
 
 /* Images */
 CUI_API cui_texture cui_image_create(cui_ctx *ui, int w, int h, const void *rgba);
+/* Decode a PNG (or JPEG, BMP, GIF's first frame) held in memory to tightly packed RGBA8 pixels, w * h * 4 bytes.
+ * NULL when the data is not a picture, or in a build without the bundled decoder. Free the pixels with
+ * cui_image_decode_free. Needs no context: callable from any thread. */
+CUI_API unsigned char *cui_image_decode(const void *data, int len, int *w, int *h);
+CUI_API void cui_image_decode_free(unsigned char *rgba);
 /* Update a rectangle within an existing RGBA8 texture and request a redraw. stride is
  * the byte distance between source rows: at least w * 4, or 0 for tightly packed. */
 CUI_API void cui_image_update(cui_ctx *ui, cui_texture tex, int x, int y, int w, int h, const void *rgba, int stride);

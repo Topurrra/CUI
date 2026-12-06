@@ -49,6 +49,13 @@ unsigned char *cui__png_decode(const unsigned char *data, int len, int *w, int *
     return stbi_load_from_memory(data, len, w, h, &comp, 4);
 }
 void cui__png_free(unsigned char *px) { stbi_image_free(px); }
+/** Decode a picture held in memory to RGBA8 for the application (the public face of cui__png_decode). */
+unsigned char *cui_image_decode(const void *data, int len, int *w, int *h) {
+    if (!data || len <= 0) return NULL;
+    return cui__png_decode((const unsigned char *)data, len, w, h);
+}
+/** Free pixels returned by cui_image_decode. */
+void cui_image_decode_free(unsigned char *rgba) { cui__png_free(rgba); }
 /* a picture's size from its header alone (the terminal screen refuses a huge one before decoding it) */
 bool cui__img_info(const unsigned char *data, int len, int *w, int *h) {
     int comp = 0;
@@ -69,6 +76,8 @@ cui_texture cui_image_load(cui_ctx *ui, const char *path, int *w, int *h) {
 #else
 unsigned char *cui__png_decode(const unsigned char *data, int len, int *w, int *h) { (void)data; (void)len; (void)w; (void)h; return NULL; }
 void cui__png_free(unsigned char *px) { (void)px; }
+unsigned char *cui_image_decode(const void *data, int len, int *w, int *h) { (void)data; (void)len; (void)w; (void)h; return NULL; }
+void cui_image_decode_free(unsigned char *rgba) { (void)rgba; }
 bool cui__img_info(const unsigned char *data, int len, int *w, int *h) { (void)data; (void)len; (void)w; (void)h; return false; }
 /** Report that loading is unavailable in builds without the bundled decoder. */
 cui_texture cui_image_load(cui_ctx *ui, const char *path, int *w, int *h) {
