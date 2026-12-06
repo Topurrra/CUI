@@ -117,6 +117,11 @@ set(CUI_CORE_SOURCES
 if(CUI_DEFAULT_FONTS)
     list(APPEND CUI_CORE_SOURCES src/cui_font_data.c)
 endif()
+# Obel Mono (opt in: cui_font_use_obel_mono). Its own objects: the 610 KB of data links only into an app that calls it.
+list(APPEND CUI_CORE_SOURCES src/cui_obel.c)
+if(CUI_DEFAULT_FONTS)
+    list(APPEND CUI_CORE_SOURCES src/cui_font_obel.c)
+endif()
 
 # Pick the window backend
 set(CUI_BACKEND "")

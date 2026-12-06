@@ -98,7 +98,7 @@ cui_color hex   = CUI_RGB(0x7747ff);
 | `CUI_FONT_BODY` | Inter Regular | Body text, controls |
 | `CUI_FONT_MEDIUM` | Inter Medium | Labels, buttons, headings under 28 pt |
 | `CUI_FONT_DISPLAY` | Geist Medium | Headings from 28 pt, big numbers |
-| `CUI_FONT_MONO` | Geist Mono | Code |
+| `CUI_FONT_MONO` | Geist Mono (Obel Mono after `cui_font_use_obel_mono(ui)`, opt in) | Code |
 | `CUI_FONT_ICONS` | Lucide | Icons |
 
 The embedded fonts cover Latin, Latin-1 and Latin Extended-A plus common symbols. Replace a role or add fallbacks for other scripts:

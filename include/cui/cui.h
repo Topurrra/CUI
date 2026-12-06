@@ -591,6 +591,14 @@ CUI_API cui_font cui_font_get_role(cui_ctx *ui, cui_font role);
  * of a collection picked by name; a family only GDI knows is copied from GDI (GetFontData) as a last resort. Every call
  * loads it again: keep the id. Nothing is shipped or downloaded. */
 CUI_API cui_font cui_font_load_system(cui_ctx *ui, const char *family);
+/* Opt in: Obel Mono 1.004 (Typographic Systems, SIL OFL 1.1, unmodified; Latin and Cyrillic, box drawing, 0.600 em advance, no
+ * ligatures). `style`: 0 regular, 1 bold, 2 italic, 3 bold italic. The face is unpacked from the embedded data when asked for
+ * (about 370 KB of memory each) and gets Inter as its fallback; returns its id or -1 (also in a CUI_NO_DEFAULT_FONTS build).
+ * Every call loads it again: keep the id. The data is linked only into an app that calls one of these two. */
+CUI_API cui_font cui_font_load_obel_mono(cui_ctx *ui, int style);
+/* Loads the regular face and makes it CUI_FONT_MONO (terminal, code editor, every monospace text of the app); returns its id,
+ * or -1 and Geist Mono stays. */
+CUI_API cui_font cui_font_use_obel_mono(cui_ctx *ui);
 /* Glyphs missing from `font` are looked up in `fallback` (e.g. CJK, emoji). */
 CUI_API void cui_font_add_fallback(cui_ctx *ui, cui_font font, cui_font fallback);
 /* Whether `font` (a role or an id) draws programming ligatures: 1 when its calt, liga, clig or rlig change any of

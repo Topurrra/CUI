@@ -448,6 +448,11 @@ if(WIN32)
 endif()
 add_test(NAME cui_test_sysfont COMMAND cui_test_sysfont)
 
+# Obel Mono (cui_font_use_obel_mono): four faces, 0.600 em cells, Latin, Cyrillic and box drawing; the roles stay until an app opts in
+add_executable(cui_test_obel test_obel.c)
+target_link_libraries(cui_test_obel PRIVATE cui::cui)
+add_test(NAME cui_test_obel COMMAND cui_test_obel)
+
 add_executable(cui_test_editor_context test_editor_context.c)
 target_link_libraries(cui_test_editor_context PRIVATE cui::cui)
 add_test(NAME cui_test_editor_context COMMAND cui_test_editor_context)
