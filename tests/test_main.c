@@ -16713,8 +16713,10 @@ static void test_emoji(void) {
     cui_set_platform(ui, &(cui_platform_iface){ .set_clipboard = clip_set, .get_clipboard = clip_get, .draw_emoji = em_fake_draw });
     em_ctx c;
     memset(&c, 0, sizeof c);
-    run(ui, build_em, &c, 3);
-    CHECK(em_draws > 0 && em_draws <= 24 * 3);   /* a few per frame, not the whole list at once */
+    run(ui, build_em, &c, 1);
+    CHECK(em_draws >= 30);   /* what the grid shows is drawn in the first frame, not a dozen a frame (its first open flickered) */
+    run(ui, build_em, &c, 2);
+    CHECK(em_draws > 0 && em_draws < 160);   /* a screenful and the tabs, not the whole list at once */
     CHECK(cui_emoji_supported(ui, "\xf0\x9f\x98\x80", -1));
     /* search, then Enter picks the first result; names starting with the query come first */
     cui_input_mouse_move(ui, 60, 45); run(ui, build_em, &c, 1);

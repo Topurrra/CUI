@@ -353,8 +353,112 @@ static void title_bar_window(bool fixed) {
     cui_app_destroy(w.app);
 }
 
+/* One click on the maximize button, with the frames a real app runs: cui_app_frame, then the app's
+ * cui_title_bar inside it (so the click, and the ShowWindow it ends in, happen inside a frame), and
+ * the messages Windows sends for a press and a release over the button: NC mouse move, NC button
+ * down, and the release as a client message because the press took the capture. */
+static void loop_frame(cui_app *app) {
+    if (!cui_app_frame(app)) return;
+    cui_ctx *ui = cui_app_ui(app);
+    cui_row(ui, .width = CUI_FILL, .height = CUI_FILL) {
+        cui_column(ui, .width = CUI_FILL, .height = CUI_FILL) {
+            cui_title_bar(ui, "main", .title = "Title bar loop test") {}
+        }
+    }
+    cui_request_wakeup(ui, 0.01f);   /* a frame without a message does not wait for ever */
+    cui_app_present(app);   /* the frame ends here, so the messages that follow arrive between frames, as in cui_app_frame's wait */
+}
+
+static void loop_send(cui_app *app, HWND hwnd, UINT msg, WPARAM wp, POINT p) {
+    SendMessageW(hwnd, msg, wp, MAKELPARAM((WORD)(SHORT)p.x, (WORD)(SHORT)p.y));
+    loop_frame(app);
+}
+
+/* the middle of the maximize button in screen pixels, found through the hit test; x < 0 when none */
+static POINT loop_find_maximize(HWND hwnd) {
+    RECT r;
+    GetClientRect(hwnd, &r);
+    POINT p = { 0, 20 };
+    LONG right = -1;
+    for (p.x = r.right - 1; p.x >= 0; p.x--) {
+        POINT s = p;
+        ClientToScreen(hwnd, &s);
+        bool on = hit(hwnd, s.x, s.y) == HTMAXBUTTON;
+        if (on && right < 0) right = p.x;
+        if (!on && right >= 0) { p.x = (p.x + 1 + right) / 2; ClientToScreen(hwnd, &p); return p; }
+    }
+    p.x = -1;
+    return p;
+}
+
+/* a click, as the pointer first arrives on the button and then presses and releases; release_nc:
+ * the release comes as WM_NCLBUTTONUP, which a press without a capture would give */
+static void loop_click(cui_app *app, HWND hwnd, POINT screen, bool release_nc) {
+    POINT client = screen;
+    ScreenToClient(hwnd, &client);
+    if (!release_nc) {   /* straight onto the button and pressed, as a quick click from elsewhere */
+        loop_send(app, hwnd, WM_NCMOUSEMOVE, HTMAXBUTTON, screen);
+        loop_send(app, hwnd, WM_NCMOUSEMOVE, HTMAXBUTTON, screen);
+    }
+    /* the press and the release are sent back to back, then the frame: the real mouse button is up while this runs, so a
+     * frame between them would let the timer of a press look for a release that is already on its way */
+    SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTMAXBUTTON, MAKELPARAM((WORD)(SHORT)screen.x, (WORD)(SHORT)screen.y));
+    if (release_nc) SendMessageW(hwnd, WM_NCLBUTTONUP, HTMAXBUTTON, MAKELPARAM((WORD)(SHORT)screen.x, (WORD)(SHORT)screen.y));
+    else SendMessageW(hwnd, WM_LBUTTONUP, 0, MAKELPARAM((WORD)(SHORT)client.x, (WORD)(SHORT)client.y));
+    loop_frame(app);
+}
+
+static void loop_window(bool release_nc) {
+    cui_window_placement at = { .x = 100, .y = 120, .width = 560, .height = 320, .has_position = true };
+    cui_app *app = cui_app_create(&(cui_app_desc){ .title = "CUI title bar loop test", .placement = &at, .custom_title_bar = true });
+    if (!app) { expect(false, "open a window for the maximize click"); return; }
+    HWND hwnd = cui_app_native_window(app);
+    cui_set_reduced_motion(cui_app_ui(app), true);
+    printf("maximize click, release as %s\n", release_nc ? "WM_NCLBUTTONUP" : "WM_LBUTTONUP");
+    for (int i = 0; i < 4; i++) loop_frame(app);
+    POINT max = loop_find_maximize(hwnd);
+    expect(max.x >= 0, "the maximize button is found");
+    if (max.x >= 0) {
+        loop_click(app, hwnd, max, release_nc);
+        expect(IsZoomed(hwnd) != 0, "one click on the maximize button maximizes");
+        for (int i = 0; i < 6; i++) loop_frame(app);
+        max = loop_find_maximize(hwnd);
+        expect(max.x >= 0, "the restore button is found");
+        if (max.x >= 0) {
+            loop_click(app, hwnd, max, release_nc);
+            expect(!IsZoomed(hwnd), "one click on the restore button restores");
+        }
+    }
+    cui_app_destroy(app);
+}
+
+/* A press on the maximize button whose release Windows never sends: the button is not left pressed.
+ * The real mouse button is up while the test runs, which is what the timer looks for. */
+static void loop_lost_release(void) {
+    cui_window_placement at = { .x = 100, .y = 120, .width = 560, .height = 320, .has_position = true };
+    cui_app *app = cui_app_create(&(cui_app_desc){ .title = "CUI title bar lost release test", .placement = &at, .custom_title_bar = true });
+    if (!app) { expect(false, "open a window for the lost release"); return; }
+    HWND hwnd = cui_app_native_window(app);
+    cui_set_reduced_motion(cui_app_ui(app), true);
+    printf("maximize press, no release\n");
+    for (int i = 0; i < 4; i++) loop_frame(app);
+    POINT max = loop_find_maximize(hwnd);
+    expect(max.x >= 0, "the maximize button is found");
+    if (max.x >= 0) {
+        loop_send(app, hwnd, WM_NCMOUSEMOVE, HTMAXBUTTON, max);
+        SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTMAXBUTTON, MAKELPARAM((WORD)(SHORT)max.x, (WORD)(SHORT)max.y));
+        expect(cui_mouse_down(cui_app_ui(app), CUI_MOUSE_LEFT), "pressed on the maximize button");
+        for (int i = 0; i < 8; i++) { Sleep(20); loop_frame(app); }
+        expect(!cui_mouse_down(cui_app_ui(app), CUI_MOUSE_LEFT), "a release that never came is found: the button is not left pressed");
+    }
+    cui_app_destroy(app);
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
+    loop_lost_release();
+    loop_window(false);
+    loop_window(true);
     resizable_window();
     fixed_window();
     system_title_bar();

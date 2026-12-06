@@ -75,6 +75,7 @@ typedef struct {
     int width, height;     /* client pixels */
     float scale;
     bool tracking;
+    bool nc_press;             /* a press on the maximize button, until its release is seen (or found missing by the timer) */
     WCHAR high_surrogate;
     RECT ime_caret;        /* the focused text field's caret in client pixels, where the IME opens */
     bool ime_caret_set;
@@ -883,6 +884,15 @@ static bool cui__win32_pointer_over(HWND hwnd) {
     return GetCursorPos(&p) && WindowFromPoint(p) == hwnd;
 }
 
+#define CUI__NC_PRESS_TIMER 0x4E43u   /* "NC" */
+
+/* The press on the maximize button is over: its release was seen. */
+static void cui__win32_nc_press_end(HWND hwnd, cui__win32 *w) {
+    w->nc_press = false;
+    KillTimer(hwnd, CUI__NC_PRESS_TIMER);
+    if (GetCapture() == hwnd) ReleaseCapture();
+}
+
 /* The pointer at the point of a non-client message, which is in screen pixels. */
 static void cui__win32_nc_pointer(cui_app *app, HWND hwnd, LPARAM lp) {
     POINT p = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
@@ -992,11 +1002,36 @@ static bool cui__win32_frame_message(cui_app *app, HWND hwnd, UINT msg, WPARAM w
         return true;
     }
     case WM_NCLBUTTONDOWN: case WM_NCLBUTTONDBLCLK: case WM_NCLBUTTONUP:
-        if (wp != HTMAXBUTTON) return false;
+        if (wp != HTMAXBUTTON && !(msg == WM_NCLBUTTONUP && w->nc_press)) return false;
         cui__win32_nc_pointer(app, hwnd, lp);
         cui_input_mouse_button(app->ui, CUI_MOUSE_LEFT, msg != WM_NCLBUTTONUP);
-        if (msg != WM_NCLBUTTONUP) SetCapture(hwnd);   /* the release arrives as WM_LBUTTONUP */
+        if (msg != WM_NCLBUTTONUP) {
+            SetCapture(hwnd);   /* the release arrives as WM_LBUTTONUP, or as WM_NCLBUTTONUP when the capture did not hold */
+            w->nc_press = true;
+            /* Windows 11 owns the press on this button (the snap layouts) and does not always send the release
+             * to a window that handled the press itself: the button then stayed pressed and only the next
+             * click, with its own release, counted. For the length of a press only, a timer looks for a
+             * release that never came. */
+            SetTimer(hwnd, CUI__NC_PRESS_TIMER, 15, NULL);
+        } else cui__win32_nc_press_end(hwnd, w);
         *out = 0;
+        return true;
+    case WM_LBUTTONUP:   /* the release of a press that began on the maximize button: the press is over, and the message goes on */
+        if (w->nc_press) cui__win32_nc_press_end(hwnd, w);
+        return false;
+    case WM_TIMER:
+        if (wp != CUI__NC_PRESS_TIMER) return false;
+        *out = 0;
+        if (!w->nc_press) { KillTimer(hwnd, CUI__NC_PRESS_TIMER); return true; }
+        if (GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON) & 0x8000) return true;
+        {   /* the button is up and no release came: it is the release, where the pointer is now */
+            POINT p;
+            GetCursorPos(&p);
+            ScreenToClient(hwnd, &p);
+            cui_input_mouse_move(app->ui, (float)p.x / w->scale, (float)p.y / w->scale);
+            cui_input_mouse_button(app->ui, CUI_MOUSE_LEFT, false);
+            cui__win32_nc_press_end(hwnd, w);
+        }
         return true;
     case WM_NCMOUSELEAVE:
         if (!cui__win32_pointer_over(hwnd)) cui_input_mouse_leave(app->ui);
