@@ -286,6 +286,11 @@ cui_font cui_font_get_role(cui_ctx *ui, cui_font role) {
     return CUI__USER_FONT_BASE + ui->roles[role];
 }
 
+/* For cui_obel.c: the font's data (made with cui__alloc) is freed with the context. */
+void cui__font_own(cui_ctx *ui, cui_font f) {
+    if (f >= CUI__USER_FONT_BASE && f - CUI__USER_FONT_BASE < ui->font_count) ui->fonts[f - CUI__USER_FONT_BASE].owned = true;
+}
+
 /* For cui_font_load_system (cui_sysfont.c): a font face of mapped or copied data, as a public id; -1 when it is not a font. */
 cui_font cui__font_load_face(cui_ctx *ui, const void *data, size_t size, bool copy, int face) {
     int i = cui__font_add(ui, data, size, copy, face, false);
