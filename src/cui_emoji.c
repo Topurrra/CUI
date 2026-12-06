@@ -28,6 +28,7 @@
 #define CUI__EM_IDLE 600   /* frames without an emoji before the texture is let go */
 #define CUI__EM_SLOTS_MAX 1024
 #define CUI__EM_BUDGET 12   /* new emoji drawn per frame; the rest come next frame */
+#define CUI__EM_GRID_BUDGET 80   /* the picker's grid draws what is in view in one frame (a screenful is about fifty) */
 
 typedef struct { uint32_t key; uint16_t px; uint8_t state; bool mono; uint64_t used; } cui__em_slot;   /* state: 0 empty, 1 drawn, 2 missing */
 
@@ -1168,6 +1169,10 @@ static void cui__paint_emoji_grid(cui_ctx *ui, cui_node *n, void *data) {
         return;
     }
     cui_push_clip(ui, r);
+    /* what is in view is drawn now, not a dozen a frame: the grey dots that stood for the rest, and the emoji that replaced
+     * them over the next frames, showed as a flicker the first time the grid opened. A screenful is about fifty. */
+    if (p->e->budget_frame != ui->frame) { p->e->budget_frame = ui->frame; p->e->budget = CUI__EM_BUDGET; }
+    if (p->e->budget < CUI__EM_GRID_BUDGET) p->e->budget = CUI__EM_GRID_BUDGET;
     float y = r.y - p->top;
     float hs = cui__fs(ui, 12);
     int sticky = -1;
@@ -1359,7 +1364,9 @@ static void cui__em_layout(cui__em_frame *f) {
     memset(g, 0, sizeof *g);
     g->size = size; g->cell = size + 12; g->header = 30; g->pad = 6;
     f->pr = cui__prev_rect(f->ui, f->gid);
-    float gw = f->pr.w > 0 ? f->pr.w : 340;
+    /* the first frame has no grid from the frame before: a width the app gave stands in for it (less its two border
+     * lines), so the columns of the first frame are the ones the next frames keep and nothing reflows */
+    float gw = f->pr.w > 0 ? f->pr.w : f->o->width.kind == CUI_SIZE_FIXED && f->o->width.value > 40 ? f->o->width.value - 2 : 340;
     g->cols = CUI_MAX(4, (int)((gw - g->pad * 2) / g->cell));
     g->pad = floorf((gw - g->cols * g->cell) * 0.5f);
     g->nsec = st->nsec;
