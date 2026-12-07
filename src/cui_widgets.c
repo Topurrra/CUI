@@ -1124,11 +1124,11 @@ cui_texture cui_image_create(cui_ctx *ui, int w, int h, const void *rgba) {
     return ui->renderer.texture_create(ui->renderer.user, w, h, CUI_TEXTURE_RGBA8, rgba);
 }
 
-void cui_image_update(cui_ctx *ui, cui_texture tex, int x, int y, int w, int h, const void *rgba, int stride) {
-    if (!ui || !tex || !rgba || w <= 0 || w > INT_MAX / 4 || h <= 0 || !ui->renderer.texture_update) return;
+static bool cui__image_update(cui_ctx *ui, cui_texture tex, int x, int y, int w, int h, const void *rgba, int stride) {
+    if (!ui || !tex || !rgba || w <= 0 || w > INT_MAX / 4 || h <= 0 || !ui->renderer.texture_update) return false;
     int packed = w * 4;
     if (stride <= 0) stride = packed;
-    if (stride < packed) return;
+    if (stride < packed) return false;
     if (stride % 4 == 0) {
         ui->renderer.texture_update(ui->renderer.user, tex, x, y, w, h, rgba, stride);
     } else {
@@ -1137,7 +1137,15 @@ void cui_image_update(cui_ctx *ui, cui_texture tex, int x, int y, int w, int h, 
         for (int row = 0; row < h; row++)
             ui->renderer.texture_update(ui->renderer.user, tex, x, y + row, w, 1, src + (size_t)row * (size_t)stride, packed);
     }
-    cui_request_redraw(ui);
+    return true;
+}
+
+void cui_image_update(cui_ctx *ui, cui_texture tex, int x, int y, int w, int h, const void *rgba, int stride) {
+    if (cui__image_update(ui, tex, x, y, w, h, rgba, stride)) cui_request_redraw(ui);
+}
+
+void cui_image_update_quiet(cui_ctx *ui, cui_texture tex, int x, int y, int w, int h, const void *rgba, int stride) {
+    cui__image_update(ui, tex, x, y, w, h, rgba, stride);
 }
 
 void cui_image_destroy(cui_ctx *ui, cui_texture tex) {

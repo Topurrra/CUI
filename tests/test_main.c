@@ -1326,6 +1326,17 @@ static void test_image_update(void) {
     cui_image_update(ui, tex, 0, 0, 4, 4, white, 0);    /* packed full update */
     cui_sw_render(sw, cui_get_draw_data(ui), fb, 4, 4, 16, CUI_SW_RGBA);
     CHECK(memcmp(fb, white, sizeof fb) == 0);
+    /* The quiet variant updates the pixels but asks for no redraw. */
+    for (int i = 0; i < 3; i++) {
+        cui_begin_frame(ui, 1.0f / 60.0f);
+        cui_image(ui, tex, .width = CUI_PX(4), .height = CUI_PX(4));
+        cui_end_frame(ui);
+    }
+    CHECK(!cui_needs_redraw(ui));
+    cui_image_update_quiet(ui, tex, 1, 1, 2, 2, rows, sizeof rows[0]);
+    CHECK(!cui_needs_redraw(ui));
+    cui_sw_render(sw, cui_get_draw_data(ui), fb, 4, 4, 16, CUI_SW_RGBA);
+    CHECK(memcmp(fb + 4*(1*4 + 1), rows[0], 4) == 0);
     cui_image_destroy(ui, tex);
     cui_destroy(ui);
     cui_sw_destroy(sw);

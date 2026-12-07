@@ -1596,6 +1596,9 @@ CUI_API void cui_image_decode_free(unsigned char *rgba);
 /* Update a rectangle within an existing RGBA8 texture and request a redraw. stride is
  * the byte distance between source rows: at least w * 4, or 0 for tightly packed. */
 CUI_API void cui_image_update(cui_ctx *ui, cui_texture tex, int x, int y, int w, int h, const void *rgba, int stride);
+/* Same as cui_image_update but asks for no redraw: for a call made while a frame is being built, where the frame
+ * being built already shows the new pixels (cui_image_update there costs a second, useless frame). */
+CUI_API void cui_image_update_quiet(cui_ctx *ui, cui_texture tex, int x, int y, int w, int h, const void *rgba, int stride);
 CUI_API cui_texture cui_image_load(cui_ctx *ui, const char *path, int *w, int *h);   /* UTF-8 path, PNG/JPEG via stb_image */
 CUI_API void cui_image_destroy(cui_ctx *ui, cui_texture tex);
 typedef struct cui_image_opts {
