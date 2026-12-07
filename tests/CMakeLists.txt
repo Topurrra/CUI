@@ -179,7 +179,8 @@ if(CUI_WITH_APP)
         add_test(NAME cui_test_title_bar_win32_scaled COMMAND cui_test_title_bar_win32)
         set_tests_properties(cui_test_title_bar_win32 PROPERTIES ENVIRONMENT "CUI_SCALE=1")
         set_tests_properties(cui_test_title_bar_win32_scaled PROPERTIES ENVIRONMENT "CUI_SCALE=1.5;CUI_RENDERER=software")
-        set_tests_properties(cui_test_title_bar_win32 cui_test_title_bar_win32_scaled PROPERTIES TIMEOUT 30)
+        # the press-sequence tests (2026-12-07) took a run to about 33 s on a quiet PC
+        set_tests_properties(cui_test_title_bar_win32 cui_test_title_bar_win32_scaled PROPERTIES TIMEOUT 120)
 
         add_executable(cui_test_save_directory test_save_directory.c)
         target_link_libraries(cui_test_save_directory PRIVATE cui::cui advapi32)
