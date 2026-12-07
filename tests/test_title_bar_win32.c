@@ -356,7 +356,8 @@ static void title_bar_window(bool fixed) {
 /* One click on the maximize button, with the frames a real app runs: cui_app_frame, then the app's
  * cui_title_bar inside it (so the click, and the ShowWindow it ends in, happen inside a frame), and
  * the messages Windows sends for a press and a release over the button: NC mouse move, NC button
- * down, and the release as a client message because the press took the capture. */
+ * down, and the release as WM_NCLBUTTONUP (the pointer is still on the title bar) or as a client
+ * message (it has moved into the content). The press takes no capture. */
 static void loop_frame(cui_app *app) {
     if (!cui_app_frame(app)) return;
     cui_ctx *ui = cui_app_ui(app);
@@ -454,8 +455,96 @@ static void loop_lost_release(void) {
     cui_app_destroy(app);
 }
 
+/* The sequences Windows 11 can make of a click on the maximize button (the hidden desktop has no input
+ * desktop, so SendInput and the pointer cannot be used: the messages are sent to the window). Each is
+ * one click, then a second one that restores. A step is a message, or a frame. */
+typedef enum { S_MOVE, S_DOWN, S_UP_NC, S_UP_CLIENT, S_LEAVE, S_FRAME, S_WAIT, S_CAPTURE, S_INSIDE } seq_step;
+
+static void sequence_click(cui_app *app, HWND hwnd, POINT screen, const seq_step *steps, int n) {
+    POINT client = screen;
+    ScreenToClient(hwnd, &client);
+    LPARAM nc = MAKELPARAM((WORD)(SHORT)screen.x, (WORD)(SHORT)screen.y), cl = MAKELPARAM((WORD)(SHORT)client.x, (WORD)(SHORT)client.y);
+    for (int i = 0; i < n; i++) {
+        switch (steps[i]) {
+        case S_MOVE: SendMessageW(hwnd, WM_NCMOUSEMOVE, HTMAXBUTTON, nc); break;
+        case S_DOWN: SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTMAXBUTTON, nc); break;
+        case S_UP_NC: SendMessageW(hwnd, WM_NCLBUTTONUP, HTMAXBUTTON, nc); break;
+        case S_UP_CLIENT: SendMessageW(hwnd, WM_LBUTTONUP, 0, cl); break;
+        case S_LEAVE: SendMessageW(hwnd, WM_NCMOUSELEAVE, 0, 0); break;
+        case S_FRAME: loop_frame(app); break;
+        case S_WAIT: Sleep(350); break;
+        case S_CAPTURE: expect(GetCapture() != hwnd, "the press does not take the capture"); break;
+        case S_INSIDE: expect(cui_mouse_pos(cui_app_ui(app)).x > -1000.0f, "a leave inside a press does not take the pointer away"); break;
+        }
+    }
+    loop_frame(app);
+}
+
+static void sequence_window(const char *name, const seq_step *steps, int n) {
+    cui_window_placement at = { .x = 100, .y = 120, .width = 560, .height = 320, .has_position = true };
+    cui_app *app = cui_app_create(&(cui_app_desc){ .title = "CUI title bar sequence test", .placement = &at, .custom_title_bar = true });
+    if (!app) { expect(false, "open a window for a click sequence"); return; }
+    HWND hwnd = cui_app_native_window(app);
+    cui_set_reduced_motion(cui_app_ui(app), true);
+    printf("maximize click, %s\n", name);
+    for (int i = 0; i < 4; i++) loop_frame(app);
+    char line[160];
+    for (int click = 0; click < 2; click++) {
+        POINT max = loop_find_maximize(hwnd);
+        expect(max.x >= 0, "the button is found");
+        if (max.x < 0) break;
+        sequence_click(app, hwnd, max, steps, n);
+        for (int i = 0; i < 6; i++) loop_frame(app);
+        snprintf(line, sizeof line, "%s: click %d %s", name, click + 1, click ? "restores" : "maximizes");
+        expect((IsZoomed(hwnd) != 0) == (click == 0), line);
+        Sleep(350);   /* a pause between the clicks, as a person's */
+    }
+    cui_app_destroy(app);
+}
+
+static void sequences(void) {
+    /* no frame between a press and its release: the real mouse button is up while the test runs, and a frame
+     * there would let the press's timer take that for the release (loop_lost_release is that case) */
+    static const seq_step plain[] = { S_MOVE, S_FRAME, S_DOWN, S_CAPTURE, S_UP_NC };
+    static const seq_step client_up[] = { S_MOVE, S_FRAME, S_DOWN, S_UP_CLIENT };
+    static const seq_step leave_between[] = { S_MOVE, S_FRAME, S_DOWN, S_LEAVE, S_INSIDE, S_UP_NC };
+    static const seq_step no_hover_first[] = { S_DOWN, S_UP_NC };
+    static const seq_step no_press_seen[] = { S_MOVE, S_FRAME, S_UP_NC };
+    static const seq_step no_press_no_move[] = { S_UP_NC };
+    sequence_window("move, press, release as WM_NCLBUTTONUP", plain, 5);
+    sequence_window("press, release as WM_LBUTTONUP", client_up, 4);
+    sequence_window("a leave between press and release", leave_between, 6);
+    sequence_window("press and release with no move before", no_hover_first, 2);
+    sequence_window("only a release (the press taken by the flyout)", no_press_seen, 3);
+    sequence_window("only a release, no move", no_press_no_move, 1);
+}
+
+/* A release far from the button after a press on it is no click. */
+static void sequence_away(void) {
+    cui_window_placement at = { .x = 100, .y = 120, .width = 560, .height = 320, .has_position = true };
+    cui_app *app = cui_app_create(&(cui_app_desc){ .title = "CUI title bar away test", .placement = &at, .custom_title_bar = true });
+    if (!app) { expect(false, "open a window for a release away"); return; }
+    HWND hwnd = cui_app_native_window(app);
+    cui_set_reduced_motion(cui_app_ui(app), true);
+    printf("maximize press, release away from the button\n");
+    for (int i = 0; i < 4; i++) loop_frame(app);
+    POINT max = loop_find_maximize(hwnd);
+    if (max.x >= 0) {
+        loop_send(app, hwnd, WM_NCMOUSEMOVE, HTMAXBUTTON, max);
+        SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTMAXBUTTON, MAKELPARAM((WORD)(SHORT)max.x, (WORD)(SHORT)max.y));
+        loop_frame(app);
+        POINT away = { 60, 200 };
+        loop_send(app, hwnd, WM_LBUTTONUP, 0, away);
+        for (int i = 0; i < 4; i++) loop_frame(app);
+        expect(!IsZoomed(hwnd), "released away from the button: no click");
+    } else expect(false, "the button is found");
+    cui_app_destroy(app);
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
+    sequences();
+    sequence_away();
     loop_lost_release();
     loop_window(false);
     loop_window(true);
