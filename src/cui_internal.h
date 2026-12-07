@@ -487,6 +487,9 @@ typedef struct cui_scroll_state {
     bool pend, pend_instant;
     bool stick, unstuck;        /* .stick_to_bottom, and whether the user has left the bottom */
     float laid_y;               /* y when last laid out, which the rectangles of last frame show */
+    int vl_anchor;              /* cui_vlist (cui_vlist.c): node index + 1 of the row whose place this frame's layout
+                                   keeps, 0: none (every other scroll area); used once, by cui__scroll_resolve */
+    float vl_off, vl_frac;      /* the view's top is vl_off + vl_frac * (the row's height) below that row's top */
 } cui_scroll_state;
 
 int cui__node_new(cui_ctx *ui, cui_id id);

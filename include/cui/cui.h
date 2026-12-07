@@ -7646,6 +7646,64 @@ CUI_API bool cui_link_graph_node_pos(cui_ctx *ui, const char *id, int node, cui_
 #define cui_link_graph(ui, id, nodes, n, edges, ne, ...) cui_link_graph_ex((ui), (id), (nodes), (n), (edges), (ne), CUI__OPTS(cui_link_graph_opts, __VA_ARGS__))
 #endif
 
+/* Virtual list with rows of any height (a chat, a log, a feed): only the rows in or near the view are built. Each row
+ * is measured when built and remembered by its key; rows never built count with the mean measured height. The view
+ * holds its place by a row, not a y: rows added or removed above it, or changing height (a picture decoded, a reaction
+ * added, the window resized), do not move what is on screen, in the same frame. Nothing runs while nothing changes.
+ *
+ *     cui_vlist_range r = cui_vlist_begin(ui, "log", &(cui_vlist_opts){ .count = n, .key = key_of, .user = app });
+ *     for (int i = r.first; i < r.last; i++) { cui_vlist_row_begin(ui, i); ...build row i...; cui_vlist_row_end(ui); }
+ *     cui_vlist_end(ui);
+ *
+ * Every row of [first, last) is built once, in order, as a box of its own between row_begin and row_end (a row may be
+ * empty: it is then 0 points high). The list is a scroll area of the same id: cui_scroll_get, cui_scroll_set and
+ * cui_scroll_set_bottom work on it. Opt in: nothing else changes. */
+typedef struct cui_vlist_opts {
+    int _;
+    int count;                 /* rows now */
+    uint64_t (*key)(void *user, int row);   /* a stable key of each row (a message id): measured heights and the place
+                                              follow rows that are added or removed; NULL: the row's index */
+    void *user;
+    cui_size width, height;    /* zero: fill */
+    float est_height;          /* a row never built counts as this; 0: the mean of the measured rows (48 before any) */
+    float overscan;            /* points built beyond each edge of the view, for a fast wheel; 0: 400 */
+    bool stick_to_bottom;      /* newest at the bottom: follow the end while at the end, as cui_scroll's */
+    float pad_top, pad_bottom; /* room above the first row and below the last */
+    uint32_t generation;       /* optional: change it whenever rows are added, removed or reordered; while it and count
+                                  stay, the keys are not read again. 0: the list compares count and the first and last
+                                  keys each frame (a change in the middle alone then needs a generation) */
+} cui_vlist_opts;
+typedef struct cui_vlist_range { int first, last; } cui_vlist_range;   /* rows [first, last) to build this frame */
+CUI_API cui_vlist_range cui_vlist_begin(cui_ctx *ui, const char *id, const cui_vlist_opts *opts);
+CUI_API void cui_vlist_row_begin(cui_ctx *ui, int row);
+CUI_API void cui_vlist_row_end(cui_ctx *ui);
+CUI_API void cui_vlist_end(cui_ctx *ui);
+typedef enum cui_vlist_align {
+    CUI_VLIST_TOP,             /* the row's top at the view's top, `offset` points lower */
+    CUI_VLIST_CENTER,          /* the row's middle at the view's middle, `offset` points higher */
+    CUI_VLIST_NEAREST          /* the least movement that shows the row (none when it is in view) */
+} cui_vlist_align;
+/* Brings row (numbered as in the next cui_vlist_begin) into view, built or not, near or far; instant: in the next frame
+ * with no motion, else it eases there (a far jump starts one view away). */
+CUI_API void cui_vlist_scroll_to(cui_ctx *ui, const char *id, int row, cui_vlist_align align, float offset, bool instant);
+CUI_API void cui_vlist_scroll_to_end(cui_ctx *ui, const char *id, bool instant);
+/* Forget the measured heights (the font changed): rows are measured again as they are built. A width change needs
+ * nothing: built rows are measured every frame. */
+CUI_API void cui_vlist_invalidate(cui_ctx *ui, const char *id);
+typedef struct cui_vlist_info {
+    bool found;
+    int count;
+    int first_visible, last_visible;   /* rows in the view as of the latest frame, -1: none */
+    int first_built, last_built;       /* rows [first, last) built in the latest frame */
+    bool at_end;                       /* the view shows the end */
+    bool jumping;                      /* a cui_vlist_scroll_to is still arriving */
+    float y, view_h, content_h;        /* as cui_scroll_info; content_h counts rows never built with the estimate */
+    int measured;                      /* rows with a measured height */
+} cui_vlist_info;
+CUI_API cui_vlist_info cui_vlist_get(cui_ctx *ui, const char *id);
+/* The top of a row in the list's content, points (rows never built: as estimated); -1: no such list or row. */
+CUI_API float cui_vlist_row_y(cui_ctx *ui, const char *id, int row);
+
 #ifdef __cplusplus
 }
 #endif

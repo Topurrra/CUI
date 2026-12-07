@@ -44,6 +44,7 @@ set(CUI_CORE_SOURCES
     src/cui_textedit.c
     src/cui_overlay.c
     src/cui_data.c
+    src/cui_vlist.c
     src/cui_charts.c
     src/cui_extras.c
     src/cui_actions.c
