@@ -734,6 +734,23 @@ static void cui__scroll_resolve(cui_ctx *ui, cui_node *n) {
     cui_scroll_state *ss = cui_state(ui, n->id, sizeof(cui_scroll_state));
     float max_y = CUI_MAX(0.0f, ss->content_h - ss->view_h), want;
     bool instant = true;
+    if (ss->vl_anchor) {   /* cui_vlist: its anchor row stays where it was on screen, whatever the rows above measured */
+        int a = ss->vl_anchor - 1;
+        ss->vl_anchor = 0;
+        if (!ss->pend && !(ss->stick && !ss->unstuck) && a < ui->node_count && ui->nodes[a].parent == (int)(n - ui->nodes)) {
+            float cy = ui->nodes[a].rect.y - (n->rect.y + n->pad[0]) + n->scroll_y;
+            want = CUI_MIN(CUI_MAX(cy + ss->vl_off + ss->vl_frac * ui->nodes[a].rect.h, 0.0f), max_y);
+            ss->ty += want - ss->y;
+            ss->y = want;
+            ss->laid_y = want;
+            float s = ui->scale, ny = roundf(want * s) / s, delta = ny - n->scroll_y;
+            if (delta != 0.0f) {
+                for (int c = n->first; c >= 0; c = ui->nodes[c].next) ui->nodes[c].rect.y -= delta;
+                n->scroll_y = ny;
+            }
+            return;
+        }
+    }
     if (ss->pend) {
         want = CUI_MIN(ss->pend_y, max_y);
         instant = ss->pend_instant;
