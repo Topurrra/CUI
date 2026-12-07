@@ -1,6 +1,7 @@
 #ifndef _STDLIB_H
 #define _STDLIB_H
 #include "_wasm_libc.h"
+#include <limits.h>   /* glibc's stdlib.h brings INT_MAX in too, and the library relies on it */
 #define EXIT_SUCCESS 0
 #define EXIT_FAILURE 1
 #define RAND_MAX 0x7fffffff

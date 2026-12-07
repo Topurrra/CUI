@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>worker-mode test harness</title>
+<style>
+  html, body { margin: 0; background: #000; }
+  #app { display: block; width: 420px; height: 520px; outline: none; }
+</style>
+</head>
+<body>
+<canvas id="app"></canvas>
+<script type="module">
+// Driven by test/browser.mjs: ?renderer=gl|sw&scheme=dark|light, or ?mode=blank for the CPU control.
+// Synthetic pointer and wheel events go to the canvas; the numbers go back with POST /done.
+import { startWorkerCanvas } from '../client.js';
+const q = new URLSearchParams(location.search);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const post = (p, b) => fetch(p, { method: 'POST', body: JSON.stringify(b) }).then((r) => r.json());
+const out = {};
+async function main() {
+  if (q.get('mode') === 'blank') { await sleep(500); out.idle = await post('/idle-begin', {}); return; }
+  const canvas = document.getElementById('app');
+  const renderer = q.get('renderer') || 'gl', scheme = q.get('scheme') || 'dark';
+  const app = startWorkerCanvas(canvas, { wasm: new URL('../../build/worker/demo.wasm', import.meta.url).href, renderer, dark: scheme === 'dark', accent: 0,
+                                          onError: (m) => post('/log', { error: m }) });
+  const ready = await app.ready;
+  out.renderer = ready.renderer;
+  const ptr = (type, x, y, pointerType = 'mouse', buttons = 0) =>
+    canvas.dispatchEvent(new PointerEvent(type, { clientX: x, clientY: y, pointerId: pointerType === 'touch' ? 7 : 1, pointerType, isPrimary: true,
+                                                  button: type === 'pointerdown' || type === 'pointerup' ? 0 : -1, buttons, bubbles: true, cancelable: true }));
+  const hash = async (blob) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', await blob.arrayBuffer()))].slice(0, 8).map((b) => b.toString(16).padStart(2, '0')).join('');
+  const shot = async (name) => { const b = await app.snapshot(); await fetch('/shot?name=' + name, { method: 'POST', body: b }); return hash(b); };
+  await sleep(700);
+  let s0 = await app.stats();
+  out.firstFrames = s0.frames;
+  out.hashIdle = await shot('idle');
+
+  // 1. idle: the server measures the browser's CPU for 4 s; the page counts draws, ticks and timers
+  out.idle = await post('/idle-begin', {});
+  let s1 = await app.stats();
+  out.idle.frames = s1.frames - s0.frames; out.idle.ticksRequested = s1.ticksRequested - s0.ticksRequested;
+  out.idle.ticksSent = s1.ticksSent - s0.ticksSent; out.idle.timers = s1.timers - s0.timers; out.idle.schedulerIdle = s1.idle;
+
+  // 2. input draws: 120 pointer moves, 60 per second
+  s0 = await app.stats();
+  for (let i = 0; i < 120; i++) { ptr('pointermove', 20 + (i * 3) % 380, 100 + (i * 5) % 300); await sleep(16); }
+  await sleep(300);
+  s1 = await app.stats();
+  out.mouse = { events: 120, frames: s1.frames - s0.frames, frameMsMedian: s1.frameMs, buildMs: s1.buildMs, paintMs: s1.paintMs, p95Ms: s1.p95Ms, maxMs: s1.maxMs };
+
+  // 3. a click on the button changes the picture, then it goes idle again
+  const bx = +q.get('bx') || 70, by = +q.get('by') || 136;
+  ptr('pointermove', bx, by); await sleep(200);
+  out.hashHover = await shot('hover');
+  ptr('pointerdown', bx, by, 'mouse', 1); await sleep(60); ptr('pointerup', bx, by); await sleep(500);
+  out.hashClick = await shot('after-click');
+  s0 = await app.stats(); await sleep(1500); s1 = await app.stats();
+  out.clickThenIdleFrames = s1.frames - s0.frames;
+
+  // 4. touch swipe up over the list: smooth wheel, then a fling, then idle
+  out.hashBeforeSwipe = await shot('before-swipe');
+  s0 = await app.stats();
+  ptr('pointermove', 200, 440, 'touch'); ptr('pointerdown', 200, 440, 'touch', 1);
+  for (let i = 1; i <= 12; i++) { await sleep(16); ptr('pointermove', 200, 440 - i * 14, 'touch', 1); }
+  ptr('pointerup', 200, 440 - 12 * 14, 'touch');
+  await sleep(120);
+  out.hashSwiping = await shot('swiping');
+  await sleep(4500);                    // the fling ends, then the scroll bar fades out on one timed wakeup
+  s1 = await app.stats();
+  out.hashAfterSwipe = await shot('after-swipe');
+  await sleep(1500);
+  const s4 = await app.stats();
+  out.swipe = { moves: 12, framesDuringSwipeAndFling: s1.frames - s0.frames, wheelMessages: s1.wheelSent - s0.wheelSent,
+                framesAfterSettled: s4.frames - s1.frames, schedulerIdle: s4.idle, lastWakeup: s4.lastWakeup, lastAnimating: s4.lastAnimating };
+
+  // 5. one wheel notch
+  s0 = await app.stats();
+  canvas.dispatchEvent(new WheelEvent('wheel', { clientX: 200, clientY: 300, deltaY: 200, bubbles: true, cancelable: true }));
+  await sleep(500);
+  s1 = await app.stats();
+  out.wheelFrames = s1.frames - s0.frames;
+  out.hashAfterWheel = await shot('after-wheel');
+  app.dispose();
+}
+main().then(() => post('/done', out), (e) => post('/done', { failed: String((e && e.stack) || e), out }));
+</script>
+</body>
+</html>
