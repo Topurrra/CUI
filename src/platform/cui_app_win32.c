@@ -76,6 +76,7 @@ typedef struct {
     float scale;
     bool tracking;
     bool nc_press;             /* a press on the maximize button, until its release is seen (or found missing by the timer) */
+    ULONGLONG nc_done;         /* when the last such press ended (GetTickCount64) */
     WCHAR high_surrogate;
     RECT ime_caret;        /* the focused text field's caret in client pixels, where the IME opens */
     bool ime_caret_set;
@@ -889,8 +890,27 @@ static bool cui__win32_pointer_over(HWND hwnd) {
 /* The press on the maximize button is over: its release was seen. */
 static void cui__win32_nc_press_end(HWND hwnd, cui__win32 *w) {
     w->nc_press = false;
+    w->nc_done = GetTickCount64();
     KillTimer(hwnd, CUI__NC_PRESS_TIMER);
-    if (GetCapture() == hwnd) ReleaseCapture();
+}
+
+/* CUI_NC_LOG=<file> in the environment appends the messages that take part in a press on the maximize
+ * button (and the clock) to that file, so a sequence that goes wrong on a real desktop can be read. Off
+ * when the variable is not set; it is looked at once, when the first such message comes. */
+static void cui__win32_nc_log(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    static HANDLE file = (HANDLE)(LONG_PTR)-2;
+    if (file == (HANDLE)(LONG_PTR)-2) {
+        WCHAR path[MAX_PATH];
+        DWORD n = GetEnvironmentVariableW(L"CUI_NC_LOG", path, MAX_PATH);
+        file = n && n < MAX_PATH ? CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS,
+                                               FILE_ATTRIBUTE_NORMAL, NULL) : INVALID_HANDLE_VALUE;
+    }
+    if (file == INVALID_HANDLE_VALUE) return;
+    char line[160];
+    int len = snprintf(line, sizeof line, "%llu msg=0x%04x wp=0x%llx lp=0x%llx capture=%d\n", (unsigned long long)GetTickCount64(), msg,
+                       (unsigned long long)wp, (unsigned long long)lp, GetCapture() == hwnd);
+    DWORD written;
+    WriteFile(file, line, (DWORD)len, &written, NULL);
 }
 
 /* The pointer at the point of a non-client message, which is in screen pixels. */
@@ -908,6 +928,9 @@ static bool cui__win32_frame_message(cui_app *app, HWND hwnd, UINT msg, WPARAM w
     if (app->desc.custom_titlebar) return false;   /* the app's own custom_titlebar and hit_test (in cui__win32_proc) answer first */
     bool layered = (msg == WM_NCCALCSIZE || msg == WM_NCHITTEST) && cui__win32_layered(hwnd);
     if (!app->title_bar && !layered) return false;
+    if (w->nc_press || msg == WM_NCLBUTTONDOWN || msg == WM_NCLBUTTONUP || msg == WM_NCLBUTTONDBLCLK || msg == WM_NCMOUSELEAVE ||
+        (msg >= 0x0241 && msg <= 0x0243 /* WM_NCPOINTERUPDATE, DOWN, UP */))
+        cui__win32_nc_log(hwnd, msg, wp, lp);
     switch (msg) {
     case WM_NCACTIVATE:
         if (!wp || !cui__win32_software_glass(app)) return false;
@@ -1004,16 +1027,24 @@ static bool cui__win32_frame_message(cui_app *app, HWND hwnd, UINT msg, WPARAM w
     case WM_NCLBUTTONDOWN: case WM_NCLBUTTONDBLCLK: case WM_NCLBUTTONUP:
         if (wp != HTMAXBUTTON && !(msg == WM_NCLBUTTONUP && w->nc_press)) return false;
         cui__win32_nc_pointer(app, hwnd, lp);
-        cui_input_mouse_button(app->ui, CUI_MOUSE_LEFT, msg != WM_NCLBUTTONUP);
         if (msg != WM_NCLBUTTONUP) {
-            SetCapture(hwnd);   /* the release arrives as WM_LBUTTONUP, or as WM_NCLBUTTONUP when the capture did not hold */
+            cui_input_mouse_button(app->ui, CUI_MOUSE_LEFT, true);
+            /* No SetCapture: Windows 11 owns the pointer over this button (the snap layouts), and a window that
+             * takes the capture inside the press gets no release from it (the button stayed pressed, and the
+             * next click, with its own release, was the one that counted). Without the capture the release
+             * is WM_NCLBUTTONUP while the pointer is over the title bar, WM_LBUTTONUP once it has moved into
+             * the content, and neither when it was let go outside the window: for that, a timer runs for
+             * the length of a press only and delivers the release it finds missing. */
             w->nc_press = true;
-            /* Windows 11 owns the press on this button (the snap layouts) and does not always send the release
-             * to a window that handled the press itself: the button then stayed pressed and only the next
-             * click, with its own release, counted. For the length of a press only, a timer looks for a
-             * release that never came. */
             SetTimer(hwnd, CUI__NC_PRESS_TIMER, 15, NULL);
-        } else cui__win32_nc_press_end(hwnd, w);
+        } else if (w->nc_press) {
+            cui_input_mouse_button(app->ui, CUI_MOUSE_LEFT, false);   /* the click is the button's own: down and up on it */
+            cui__win32_nc_press_end(hwnd, w);
+        } else if (GetTickCount64() - w->nc_done > 300) {
+            /* a release on the button whose press this window never saw (the snap layouts' flyout takes the
+             * press): it is the click */
+            cui_app_toggle_maximize(app);
+        }
         *out = 0;
         return true;
     case WM_LBUTTONUP:   /* the release of a press that began on the maximize button: the press is over, and the message goes on */
@@ -1034,9 +1065,14 @@ static bool cui__win32_frame_message(cui_app *app, HWND hwnd, UINT msg, WPARAM w
         }
         return true;
     case WM_NCMOUSELEAVE:
+        /* a leave that comes inside a press on the maximize button (Windows hands the pointer to the snap
+         * layouts on the press) must not take the pointer away before the frame that sees the press: the
+         * button would not be under it, and the click lost. The release says where the pointer is. */
+        if (w->nc_press) { *out = 0; return true; }
         if (!cui__win32_pointer_over(hwnd)) cui_input_mouse_leave(app->ui);
         return false;
     case WM_MOUSELEAVE:
+        if (w->nc_press) { w->tracking = false; *out = 0; return true; }
         if (!cui__win32_pointer_over(hwnd)) return false;
         w->tracking = false;   /* onto the maximize button or the caption: their messages say so */
         *out = 0;
