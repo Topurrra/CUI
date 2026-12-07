@@ -19,7 +19,17 @@ CFLAGS=(--target=wasm32 -O2 -std=c99 -g0
         -fno-stack-protector -fno-exceptions -ffunction-sections -fdata-sections
         -isystem "$HERE/shim/include" -I "$ROOT/include" -I "$ROOT/src" -I "$ROOT/tests" -I "$ROOT/examples"
         -Wno-unused-function -Wno-unused-variable -Wno-unused-but-set-variable -Wno-c11-extensions)
-LDFLAGS=(--no-entry --gc-sections --strip-all -z stack-size=4194304 --initial-memory=16777216 --max-memory=4294967296)
+LDFLAGS=(--no-entry --gc-sections --strip-all -z stack-size=4194304 --initial-memory=25165824 --max-memory=4294967296)
+WASMDIR="$SITE/wasm"
+# ATOMICS=1: the library built for wasm threads (-matomics, shared memory), for a host that runs the module in
+# a dedicated Worker with SharedArrayBuffer (jnchat's web build). Objects and modules go to web/build-atomics,
+# the docs site's own files are not touched.
+if [[ "${ATOMICS:-0}" == 1 ]]; then
+    OUT="$HERE/build-atomics"; WASMDIR="$OUT/wasm"
+    mkdir -p "$OUT/obj" "$WASMDIR"
+    CFLAGS+=(-matomics -mbulk-memory)
+    LDFLAGS+=(--shared-memory --import-memory --export-memory)
+fi
 
 compile() {   # src obj [extra flags...]
     local src=$1 obj=$2; shift 2
@@ -49,8 +59,8 @@ BASE=("$OUT/obj/web_host.o" "$OUT/libcui.a" "$OUT/obj/libc.o")
 
 link() {   # name objs...
     local name=$1; shift
-    wasm-ld "${LDFLAGS[@]}" "$@" "${BASE[@]}" -o "$SITE/wasm/$name.wasm"
-    printf '  %-10s %6d KB\n' "$name" $(( $(stat -c %s "$SITE/wasm/$name.wasm") / 1024 ))
+    wasm-ld "${LDFLAGS[@]}" "$@" "${BASE[@]}" -o "$WASMDIR/$name.wasm"
+    printf '  %-10s %6d KB\n' "$name" $(( $(stat -c %s "$WASMDIR/$name.wasm") / 1024 ))
 }
 
 # your own app: built like the examples, served from the same page

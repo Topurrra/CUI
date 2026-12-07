@@ -23,4 +23,6 @@ size_t strcspn(const char *s, const char *r);
 char *strerror(int e);
 int strcasecmp(const char *a, const char *b);
 int strncasecmp(const char *a, const char *b, size_t n);
+#define _stricmp strcasecmp   /* the Windows names, used by the library */
+#define _strnicmp strncasecmp
 #endif

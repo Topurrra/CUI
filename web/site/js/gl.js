@@ -64,10 +64,13 @@ void main() {
 }`;
 
 export class GLRenderer {
-  constructor(canvas) {
+  // canvas: an HTMLCanvasElement, or an OffscreenCanvas inside a worker (nothing here touches the DOM).
+  // opts.onLost: called when the browser takes the GPU context away (worker mode reports it to the page).
+  constructor(canvas, opts = {}) {
     const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, depth: false, stencil: false,
                                              premultipliedAlpha: true, preserveDrawingBuffer: false });
     if (!gl) throw new Error('WebGL2 is not available');
+    if (opts.onLost && canvas.addEventListener) canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); opts.onLost(); });
     this.gl = gl;
     this.textures = new Map();
     this.nextTex = 1;

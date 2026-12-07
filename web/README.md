@@ -75,3 +75,26 @@ cd web && node tools/check_shots.mjs && python3 tools/compare_shots.py
 renders every scene at 2x in light and dark with the WebAssembly build and
 compares it with `docs/images/components/`. Comparable images are pixel
 identical, except the week calendar, whose "now" line follows the clock.
+
+## Worker mode (for apps, not the docs site)
+
+`web/worker/` runs a CUI module in a dedicated Worker, drawing into an
+OffscreenCanvas (WebGL2 through `site/js/gl.js`, or the software renderer
+through a 2D context). Opt-in: the docs site does not use it.
+
+- `client.js`: `startWorkerCanvas(canvas, { wasm, renderer })` on the page. It
+  forwards pointer, wheel, key, focus, resize and theme, and answers the
+  worker's "tick please" with one `requestAnimationFrame`.
+- `render_worker.js`: the module, the `cui_ctx` and the renderer.
+- `frame_wanted.js`: a frame is drawn only after input, `app.wake()`, while an
+  animation runs, or when CUI's next wakeup falls due (one timeout). Idle: no
+  rAF, no interval, no timer, no message. A hidden page draws nothing.
+- `touch_scroll.js`: a vertical touch swipe becomes eased wheel input with a
+  fling (frames only while it moves); a sideways swipe reaches the app as a
+  pointer drag.
+- `ATOMICS=1 web/tools/build.sh scenes` builds the library for wasm threads
+  (`-matomics`, shared imported memory) into `web/build-atomics/`.
+- Try it: `web/worker/build.sh`, serve `web/`, open `/worker/demo/index.html`
+  (`?renderer=sw`, `?light`). Tests: `node web/worker/test/unit.mjs`, and
+  `node web/worker/test/browser.mjs [shotsDir]` (headless Edge or Chrome on
+  127.0.0.1, scratch profile, prints frame times and idle counters).

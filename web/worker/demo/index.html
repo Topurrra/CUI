@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CUI in a worker</title>
+<style>
+  :root { color-scheme: dark light; }
+  html, body { margin: 0; height: 100%; background: #000; }
+  @media (prefers-color-scheme: light) { html, body { background: #fff; } }
+  #app { display: block; width: 100vw; height: 100vh; outline: none; }
+</style>
+</head>
+<body>
+<canvas id="app" aria-label="CUI demo"></canvas>
+<script type="module">
+import { startWorkerCanvas } from '../client.js';
+const q = new URLSearchParams(location.search);
+const app = startWorkerCanvas(document.getElementById('app'), {
+  wasm: new URL('../../build/worker/demo.wasm', import.meta.url).href,
+  renderer: q.get('renderer') === 'sw' ? 'sw' : 'gl',
+  dark: q.has('light') ? false : true,
+  accent: 0,
+  onError: (m) => { window.demoError = m; },
+});
+window.demo = app;                           // for the browser test
+app.ready.then((r) => { window.demoReady = r; }, (e) => { window.demoError = String(e); });
+</script>
+</body>
+</html>

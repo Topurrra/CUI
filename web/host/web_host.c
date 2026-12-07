@@ -230,7 +230,7 @@ EXPORT(web_theme_token) uint32_t web_theme_token(int dark, int accent, int token
     static cui_theme t;
     static int have = -1;
     int key = dark * 64 + accent;
-    if (have != key) { cui__theme_build(&t, dark ? CUI_THEME_DARK : CUI_THEME_LIGHT, (cui_accent)accent); have = key; }
+    if (have != key) { cui__theme_build(&t, dark ? CUI_THEME_DARK : CUI_THEME_LIGHT, (cui_accent)accent, CUI_DARK_GRAY); have = key; }
     if (token <= 0 || token >= CUI_TOKEN_COUNT) return 0;
     cui_color c = t.colors[token];
     return (uint32_t)c.r << 24 | (uint32_t)c.g << 16 | (uint32_t)c.b << 8 | c.a;
