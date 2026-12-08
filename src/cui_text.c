@@ -199,7 +199,7 @@ static void cui__font_prepare(cui_font_data *fd) {
 int cui__font_add(cui_ctx *ui, const void *data, size_t size, bool copy, int face, bool sys) {
     if (!data || size < 12) return -1;
     if (sys && ui->font_count >= ui->font_cap) return -1;
-    if (!sys && ui->sysfont) cui__fonts_reserve(ui, 32);   /* keep room for the system fonts (they are added where the array must not move) */
+    if (!sys && (ui->sysfont || ui->scriptfont)) cui__fonts_reserve(ui, 32);   /* keep room for the system fonts (they are added where the array must not move) */
     unsigned char *bytes = (unsigned char *)data;
     if (copy) {
         bytes = cui__alloc(ui, size);
@@ -414,6 +414,12 @@ static void cui__find_glyph(cui_ctx *ui, cui_font font, uint32_t cp, cui_font *o
     if (ui->sysfont_hook && !fd->is_icon && !fd->is_sys) {
         int g2 = 0;
         int sf = ui->sysfont_hook(ui, 0, font, cp, &g2);
+        if (sf >= 0 && g2) { *out_font = sf; *out_gi = g2; return; }
+    }
+    /* then the script fonts the host fetches (cui_font_script_*): asks for the font once, answers when it is here */
+    if (ui->scriptfont_hook && !fd->is_icon && !fd->is_sys) {
+        int g2 = 0;
+        int sf = ui->scriptfont_hook(ui, 0, font, cp, &g2);
         if (sf >= 0 && g2) { *out_font = sf; *out_gi = g2; return; }
     }
     *out_font = font;
@@ -1739,7 +1745,7 @@ void cui__draw_text_line(cui_ctx *ui, cui_font font, float size, float x, float 
  * (every app that did not turn the system fonts on, and all Latin text, takes that path). */
 bool cui__draw_text_cells_sys(cui_ctx *ui, cui_font font, float size, float x, float y, float cw, cui_color color,
                               const char *t, int n) {
-    if (!ui->sysfont_hook || n <= 0 || cw <= 0) return false;
+    if ((!ui->sysfont_hook && !ui->scriptfont_hook) || n <= 0 || cw <= 0) return false;
     int i = 0;
     while (i < n && (unsigned char)t[i] < 0x80) i++;
     if (i == n) return false;

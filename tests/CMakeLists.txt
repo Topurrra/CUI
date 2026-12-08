@@ -452,6 +452,13 @@ if(WIN32)
 endif()
 add_test(NAME cui_test_sysfont COMMAND cui_test_sysfont)
 
+# cui_font_script_*: a font per script the host fetches on first use (the browser); the stand-in font is Obel Mono's Cyrillic
+if(CUI_DEFAULT_FONTS AND NOT CUI_BUILD_SHARED)
+    add_executable(cui_test_scriptfont test_scriptfont.c)
+    target_link_libraries(cui_test_scriptfont PRIVATE cui::cui)
+    add_test(NAME cui_test_scriptfont COMMAND cui_test_scriptfont)
+endif()
+
 # Obel Mono (cui_font_use_obel_mono): four faces, 0.600 em cells, Latin, Cyrillic and box drawing; the roles stay until an app opts in
 add_executable(cui_test_obel test_obel.c)
 target_link_libraries(cui_test_obel PRIVATE cui::cui)

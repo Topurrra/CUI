@@ -366,6 +366,20 @@ A character that the role's font, its `cui_font_add_fallback` fonts, the icons a
 
 Fonts loaded in the middle of a frame are the one place CUI adds a font while text is being measured. The array of fonts is made roomy when the option is turned on, so a `cui_font_*` pointer never moves during a lookup, and the cached layouts are kept: nothing cached can contain a glyph of a font that was not loaded when it was measured. Turning the option on or off drops them.
 
+### Script fonts the host fetches (the browser)
+
+Where there are no system fonts (the wasm build in a page), the app brings one font per script and CUI asks for it the first time a character of that script is needed:
+
+```c
+static void fetch(void *user, const char *url) { /* start the download; never wait here */ }
+cui_font_script_set_loader(ui, fetch, NULL);
+cui_font_script_add(ui, 0x10A0, 0x10FF, "fonts/Georgian-Regular.ttf", "fonts/Georgian-SemiBold.ttf");   /* a range, its fonts */
+/* later, on the thread that runs the frames, outside a frame, when the bytes are in: */
+cui_font_script_provide(ui, "fonts/Georgian-Regular.ttf", bytes, size);   /* bytes NULL: the fetch failed */
+```
+
+A character that no font has and that lies in a registered range calls the loader once for that URL (the semibold URL only when a medium or display role needs it; until it is here the regular font serves), and draws as nothing until `cui_font_script_provide` hands the file over. Then the cached layouts are dropped and one redraw is requested, so the text appears with no timer and no polling. Text with no character of a registered range never calls the loader. A failed fetch is not asked again until `cui_font_script_retry`. `cui_font_script_misses` counts the lookups that found no glyph in a registered range (for tests: zero in a frame after the font arrived). Nothing changes for an app that does not call these; `tests/test_scriptfont.c` checks the flow.
+
 ## Optional Arabic-script text shaping
 
 Configure with `-DCUI_TEXT_SHAPING=ON` to enable experimental static

@@ -867,6 +867,7 @@ typedef struct cui__edit_menu {
 
 struct cui__emoji;
 struct cui__sysfont;
+struct cui__scriptfont;
 #ifdef CUI_TEXT_SHAPING
 typedef struct cui__ell_memo { uint64_t key; int cut; float cut_w; } cui__ell_memo;
 #endif
@@ -887,6 +888,9 @@ struct cui_ctx {
      * and what 2 lets the fonts go when the context does */
     struct cui__sysfont *sysfont;
     int (*sysfont_hook)(cui_ctx *ui, int what, cui_font font, uint32_t cp, int *gi);
+    /* set by cui_font_script_* (cui_scriptfont.c), asked after the system fonts, same answer; what 2 frees the table */
+    struct cui__scriptfont *scriptfont;
+    int (*scriptfont_hook)(cui_ctx *ui, int what, cui_font font, uint32_t cp, int *gi);
     cui_allocator alloc;
     cui_renderer_iface renderer;
     cui_platform_iface platform;

@@ -259,6 +259,7 @@ CUI__COLD void cui_destroy(cui_ctx *ui) {
     if (!ui) return;
     if (ui->emoji_hook) ui->emoji_hook(ui, 2);
     if (ui->sysfont_hook) ui->sysfont_hook(ui, 2, -1, 0, NULL);
+    if (ui->scriptfont_hook) ui->scriptfont_hook(ui, 2, -1, 0, NULL);
     cui__fonts_shutdown(ui);
     for (int i = 0; i < ui->state_count; i++) {
         if (ui->states[i].dtor && ui->states[i].data) ui->states[i].dtor(ui, ui->states[i].data);
