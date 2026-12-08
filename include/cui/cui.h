@@ -620,6 +620,28 @@ CUI_API int cui_font_ligatures(cui_ctx *ui, cui_font font);
  * there is no table of system fonts the call does nothing. Turning it off returns to the old lookup
  * (fonts already mapped stay mapped). */
 CUI_API void cui_font_use_system_fallback(cui_ctx *ui, bool on);
+/* Opt in, for platforms with no system fonts (the browser): script fonts the host fetches the first time a script
+ * shows up. The app sets a loader once and registers, per range of code points, a font by URL (and a semibold one
+ * for the medium and display roles, or NULL). When text has a character in a registered range that no font of the
+ * app has, the core calls the loader once for that URL, from inside the frame: it must only start the fetch and
+ * return (never wait). Until the bytes come the character draws as nothing. The host then calls
+ * cui_font_script_provide on the thread that runs the frames, outside a frame (the font is copied); the layouts
+ * measured with the hole are dropped and one redraw is asked, so the text appears with no timer and no polling.
+ * data NULL says the fetch failed; it is not asked again until cui_font_script_retry. Text with no character of a
+ * registered range never reaches this: nothing is fetched. Nothing changes for an app that does not call these. */
+CUI_API void cui_font_script_set_loader(cui_ctx *ui, void (*fetch)(void *user, const char *url), void *user);
+/* Registers the code points lo..hi (inclusive) to font urls; the same url may serve several ranges (Georgian has three).
+ * false when a table is full. */
+CUI_API bool cui_font_script_add(cui_ctx *ui, uint32_t lo, uint32_t hi, const char *regular_url, const char *semibold_url);
+/* The fetch finished: the font file (TTF or OTF) for url. false when url is not registered or the bytes are not a font. */
+CUI_API bool cui_font_script_provide(cui_ctx *ui, const char *url, const void *data, size_t size);
+/* Asks again for the fonts whose fetch failed (for example when the browser says it is online again). */
+CUI_API void cui_font_script_retry(cui_ctx *ui);
+/* 0 not asked for yet, 1 loading, 2 loaded, 3 failed; -1 when url is not registered. */
+CUI_API int cui_font_script_state(cui_ctx *ui, const char *url);
+/* How many lookups of a character in a registered range found no glyph (text drawn or measured with a hole), since the
+ * last reset. For tests: after the font arrives a frame adds none. */
+CUI_API unsigned cui_font_script_misses(cui_ctx *ui, bool reset);
 /* Text fields (single line, and each line of a text area) draw Hebrew, Arabic and other right-to-left text in reading order, shaped and
  * joined like labels, with the caret, selection and clicks following the glyphs. Off by default: typed text
  * stays in logical order, left to right. The caret keys still move in logical order (Left goes one character

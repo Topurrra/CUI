@@ -111,6 +111,7 @@ set(CUI_CORE_SOURCES
     src/cui_vt_width.c
     src/cui_emoji.c
     src/cui_sysfont.c
+    src/cui_scriptfont.c
     src/cui_inflate.c
     src/render/cui_render_sw.c
     src/render/cui_render_gl.c)
