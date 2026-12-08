@@ -1044,12 +1044,14 @@ static void cui__paint_window_glyph(cui_ctx *ui, cui_node *n, void *data) {
     }
 }
 
-/* One window button: as high as the bar, no focus stop, and a click leaves the focus where it
- * was, as on the system's title bar; close turns red under the pointer. Returns true when
- * clicked. */
+/* One window button: as high as the bar, no focus stop, a click leaves the focus where it was
+ * and lands on release also with click-on-press, as on the system's title bar; close turns red
+ * under the pointer. Returns true when clicked. */
 static bool cui__window_button(cui_ctx *ui, const char *id_str, cui_window_button kind, bool dim) {
     cui_id id = cui_make_id(ui, id_str);
+    cui_push_click_on_press(ui, false);
     cui_interact r = cui__interact(ui, id, CUI_IF_KEEP_FOCUS);
+    cui_pop_click_on_press(ui);
     float *hover = cui_state(ui, id, sizeof *hover);
     cui__tween(ui, hover, r.hovered || r.pressed ? 1.0f : 0.0f, CUI__T_HOVER);
     bool close = kind == CUI_WINDOW_BUTTON_CLOSE;

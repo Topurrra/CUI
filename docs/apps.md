@@ -164,7 +164,38 @@ cui_disabled_scope(ui, !signed_in) {
 }
 ```
 
-Most components also take `.disabled = true` for one control.
+Most components also take `.disabled = true` for one control. Disabled scopes nest 32 deep; one past that keeps the state of the scope around it, and its end still matches it.
+
+## Clicking on press vs. release
+
+By default, left-click actions (buttons, checkboxes, switches, radios, tabs, chips, menu items and modal scrims) fire when the user **releases** the left mouse button while the pointer is still over the same control. Dragging off before releasing cancels the click.
+
+To trigger click actions immediately on **mouse press** instead, turn it on globally on the context, or override it for a single control or subtree with `cui_click_on_press_scope` (`cui_push_click_on_press` / `cui_pop_click_on_press`):
+
+```c
+cui_set_click_on_press(ui, true);   /* default for this context */
+
+if (cui_button(ui, "Play", .variant = CUI_BUTTON_PRIMARY)) start_playback();
+
+/* Keep destructive actions on release even when the rest of the UI acts on press. */
+cui_click_on_press_scope(ui, false) {
+    if (cui_button(ui, "Delete", .variant = CUI_BUTTON_DANGER)) delete_item();
+}
+```
+
+Scopes nest and override in both directions (`true` inside `false` as well as `false` inside `true`), and `cui_is_click_on_press(ui)` reports the active mode at the current point in the frame.
+
+The scope stack holds 32 overrides. Further pushes keep the deepest stored mode; their matching pops leave that mode intact. Scope state resets at the next frame, while the global setting persists.
+
+Details and edge cases:
+
+- **No double-firing.** Once a press triggers an action, releasing the mouse button does not trigger a second click, even if the action itself flips `cui_set_click_on_press` or swaps the button in place (such as a Start/Stop toggle or a two-step `cui_confirm_button`).
+- **Drag-capable controls stay on release.** Controls that combine dragging and clicking (`cui_scrub`, `cui_slider`, swipe rows, kanban cards, canvases, node and timeline editors) ignore click-on-press so dragging and clicking stay distinct.
+- **Window buttons stay on release.** The minimize, maximize and close buttons of a [custom title bar](#your-own-title-bar) act on release, as the system's title bar does, so sliding off before letting go cancels them. The app's own controls in the bar follow the setting.
+- **Popups and modals.** Menu triggers open their popup on press without closing it in the same frame. Clicking a modal or command-palette scrim follows `cui_is_click_on_press(ui)`, while grabbing a resizable dialog's border still takes precedence and does not close the dialog.
+- **Controls that always act on press.** Right-clicks and context menus, menu-bar triggers, document-tab selection and middle-click close always act on press regardless of this setting. Keyboard activation (Enter and Space) is unchanged.
+
+Keep release as the default for most of an app. Acting on release lets someone who pressed the wrong control slide off it and let go, and accessibility guidelines ask for exactly that (WCAG 2.5.2, Pointer Cancellation): an action on press is fine when it can be undone or when acting on press is the point, such as a transport button, a pad or a piano key. Turn click-on-press on for those controls with a scope rather than for the whole context, and leave anything destructive or hard to undo on release.
 
 ## Your own shortcuts and input
 

@@ -397,6 +397,39 @@ SCENE(table) {
         }
     }
 }
+/* deploy targets grouped by release ring, the middle ring folded */
+SCENE(table_groups) {
+    cui_table_column cols[] = { { "Target", CUI_FILL }, { "Version", CUI_PX(100) },
+                                { "Open", CUI_PX(90), CUI_TEXT_RIGHT }, { "Fixable", CUI_PX(90), CUI_TEXT_RIGHT } };
+    static bool open[3] = { true, false, true };
+    static const char *rings[] = { "Canary", "Early", "General" };
+    static const char *sizes[] = { "2 targets", "14 targets", "3 targets" };
+    static const int first[] = { 0, 2, 2 }, shown[] = { 2, 0, 3 }, open_n[] = { 4, 9, 16 }, fix_n[] = { 3, 6, 9 };
+    static const char *names[] = { "edge-fra-01", "edge-sin-02", "api-eu-west", "api-us-east", "billing-worker" };
+    static const char *versions[] = { "4.12.0", "4.12.0", "4.11.3", "4.11.3", "4.10.8" };
+    static const int opens[] = { 3, 1, 5, 4, 7 }, fixes[] = { 2, 1, 3, 4, 2 };
+    cui_box(ui, UPTO(620)) {
+        cui_table(ui, "rings", cols, 4, .striped = true) {
+            for (int g = 0; g < 3; g++) {
+                cui_table_group_row(ui, &open[g]);
+                cui_table_cell(ui);
+                cui_text(ui, rings[g], .font = CUI_FONT_MEDIUM, .nowrap = true);
+                cui_text(ui, sizes[g], .color = CUI_COLOR_TEXT_MUTED, .nowrap = true);
+                cui_table_cell(ui);
+                cui_table_cell_textf(ui, "%d", open_n[g]);
+                cui_table_cell_textf(ui, "%d", fix_n[g]);
+                if (!open[g]) continue;
+                for (int i = first[g]; i < first[g] + shown[g]; i++) {
+                    cui_table_row(ui, false);
+                    cui_table_cell_text(ui, names[i]);
+                    cui_table_cell_text(ui, versions[i]);
+                    cui_table_cell_textf(ui, "%d", opens[i]);
+                    cui_table_cell_textf(ui, "%d", fixes[i]);
+                }
+            }
+        }
+    }
+}
 SCENE(tree) {
     static bool a = true, b = true, c = false;
     cui_row(ui, .gap = 24, .align = CUI_ALIGN_START, .wrap = true, .width = CUI_FILL) {
@@ -2688,6 +2721,24 @@ static void body_flame(cui_ctx *ui) {
         }
         cui_flame_graph(ui, "capture", fl_spans, fl_n, &fl_view, &fl_sel);
         fl_id = cui_last_id(ui);
+    }
+}
+
+/* The first and last steps deliberately share a hue in the six-color view. */
+SCENE(span_palette) {
+    const cui_flame_span steps[] = {
+        { "Read", 0, 1, 0, 7 }, { "Decode", 1, 2, 0, 8 }, { "Parse", 2, 3, 0, 9 },
+        { "Shape", 3, 4, 0, 10 }, { "Layout", 4, 5, 0, 11 }, { "Draw", 5, 6, 0, 12 }, { "Present", 6, 7, 0, 13 }
+    };
+    const cui_color colors[] = { CUI_COLOR_SERIES(0), CUI_COLOR_SERIES(1), CUI_COLOR_SERIES(2),
+                                 CUI_COLOR_SERIES(3), CUI_COLOR_SERIES(4), CUI_COLOR_SERIES(5), CUI_RGB(0xc73535) };
+    cui_column(ui, .width = CUI_FILL, .gap = 6) {
+        cui_text(ui, "Default: six series colors", .font = CUI_FONT_MEDIUM);
+        cui_flame_graph(ui, "default", steps, 7, NULL, NULL, .height = 56);
+    }
+    cui_column(ui, .width = CUI_FILL, .gap = 6) {
+        cui_text(ui, "Custom: seven colors", .font = CUI_FONT_MEDIUM);
+        cui_flame_graph(ui, "custom", steps, 7, NULL, NULL, .height = 56, .colors = colors, .color_count = 7);
     }
 }
 
@@ -5364,6 +5415,7 @@ int main(int argc, char **argv) {
         { "pattern-meter", scene_pattern_meter_hover, 660, 280, true },
         { "badges", scene_badges, 600, 160, true }, { "cards", scene_cards, 700, 230, true },
         { "empty-state", scene_empty, 580, 340, true }, { "table", scene_table, 680, 250, true },
+        { "table-groups", scene_table_groups, 680, 470, true },
         { "tree-list", scene_tree, 660, 230, false }, { "accordion", scene_accordion, 580, 200, false },
         { "chips", scene_chips, 520, 140, false }, { "line-chart", scene_line_chart, 740, 320, true },
         { "dither-area", scene_dither_area, 740, 340, true },
@@ -5422,6 +5474,7 @@ int main(int argc, char **argv) {
         { "kanban", scene_kanban, 920, 480, true }, { "week-calendar", scene_week_calendar, 960, 520, true },
         { "gantt", scene_gantt, 1000, 360, true }, { "node-editor", scene_node_editor, 1000, 540, true }, { "board", scene_board, 1000, 540, true },
         { "flame-graph", scene_flame, 1000, 300, true },
+        { "span-palette", scene_span_palette, 720, 242, true },
         { "regex-tester", scene_dev2_regex, 760, 330, true }, { "test-explorer", scene_dev2_tests, 800, 560, true }, { "stack-trace", scene_dev2_stack, 800, 400, true }, { "request-bar", scene_dev2_request, 800, 270, true }, { "uptime", scene_dev2_uptime, 900, 380, true }, { "time-histogram", scene_dev2_histogram, 940, 250, true }, { "coverage", scene_dev2_coverage, 860, 430, true }, { "blame", scene_dev2_blame, 940, 380, true }, { "feature-flags", scene_dev2_flags, 900, 320, true }, { "api-explorer", scene_dev2_api, 860, 510, true },
         { "kv-editor", scene_dev_kv, 720, 300, true }, { "problems", scene_dev_problems, 800, 410, true }, { "pipeline", scene_dev_pipeline, 960, 240, true }, { "query-builder", scene_dev_query, 760, 330, true }, { "schedule-picker", scene_dev_schedule, 600, 270, true }, { "keymap", scene_dev_keymap, 960, 420, true }, { "commit-graph", scene_dev_commits, 960, 380, true }, { "graph-view", scene_dev_graph, 1000, 400, true }, { "waterfall", scene_dev_waterfall, 1000, 420, true }, { "trace-view", scene_dev_trace, 1000, 380, true },
         { "heatmap", scene_heatmap, 900, 330, true }, { "calendar-heatmap", scene_calendar_heatmap, 880, 220, true },

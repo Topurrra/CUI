@@ -123,6 +123,7 @@ int cui__utf8_decode(const char *s, int len, uint32_t *cp);   /* returns bytes c
 int cui__utf8_encode(uint32_t cp, char *out);
 int cui__utf8_prev(const char *s, int pos);
 int cui__utf8_next(const char *s, int len, int pos);
+int cui__utf8_cut(const char *s, int len, int max);           /* at most max bytes, whole characters */
 int cui__display_len(const char *label);                      /* length before "##" */
 static inline int cui__ascii_lower(int c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
 bool cui__contains_ci(const char *hay, const char *needle);   /* ASCII case-insensitive substring; an empty needle matches */
@@ -130,6 +131,7 @@ bool cui__contains_ci(const char *hay, const char *needle);   /* ASCII case-inse
 /* ---- hashing ---- */
 uint32_t cui__hash(const void *data, size_t len, uint32_t seed);
 uint32_t cui__hash_str(const char *s, uint32_t seed);
+cui_id cui__make_id_at(cui_ctx *ui, const char *str, int depth);   /* cui_make_id in the scope at ID stack depth `depth` */
 
 /* ---- animation ---- */
 typedef struct cui_spring { float x, v; } cui_spring;
@@ -290,6 +292,7 @@ typedef struct cui_draw_list {
     uint32_t *idx; int idx_count, idx_cap;
     cui_draw_cmd *cmd; int cmd_count, cmd_cap;
     cui_rect clip_stack[64]; int clip_depth;
+    int clip_overflow;   /* pushes past the stack's capacity: their pops must not pop a parent */
     cui_xform xform_stack[32]; int xform_depth;
     cui_texture cur_tex;
     /* What the vertices are drawn with: xform_stack, except inside a group, where it starts again
@@ -792,8 +795,9 @@ typedef struct cui_modal_layer {
     int z;
 } cui_modal_layer;
 cui_interact cui__interact(cui_ctx *ui, cui_id id, int flags);
-/* the layer is the modal's, or a popup opened from inside it (cui_core.c) */
-bool cui__layer_in_modal(cui_ctx *ui, cui_id layer, cui_id modal);
+/* the layer is the modal's, or a popup opened from inside it, open or with closed_popups also
+ * one that has just closed (cui_core.c) */
+bool cui__layer_in_modal(cui_ctx *ui, cui_id layer, cui_id modal, bool closed_popups);
 void cui__mark_interactive(cui_ctx *ui, int node, int flags);
 void cui__set_cursor(cui_ctx *ui, cui_cursor c);
 void cui__wakeup_after(cui_ctx *ui, float seconds);
@@ -839,7 +843,13 @@ typedef struct cui_toast_item {
 } cui_toast_item;
 
 /* Scope stacks used while building one frame (kept per context). */
-typedef struct cui__popup_build { cui_id id; bool disabled_pushed; bool menu; int item_index; } cui__popup_build;
+typedef struct cui__popup_build {
+    cui_id id;
+    bool disabled_pushed;
+    bool menu;
+    int item_index;
+    int id_depth;   /* the ID stack depth around the popup, where its name became its id */
+} cui__popup_build;
 typedef struct cui__modal_build { cui_id id; bool disabled_pushed; } cui__modal_build;
 typedef struct cui__vlist_build { int count; float row_h; int first; } cui__vlist_build;
 
@@ -926,9 +936,14 @@ struct cui_ctx {
 
     /* ids */
     cui_id id_stack[CUI_ID_STACK]; int id_depth;
+    int id_overflow;   /* pushes past the stack: their pops must not pop a parent */
     int auto_counter[CUI_ID_STACK];
     int disabled_depth;
     bool disabled_stack[32]; int disabled_n;
+    int disabled_overflow;   /* pushes past the stack: their pops must not pop a parent */
+    bool click_on_press;
+    bool click_on_press_stack[32]; int click_on_press_n;
+    int click_on_press_overflow;   /* skipped scopes still need matching pops */
 
     /* state store (open addressing over chained entries) */
     cui_state_entry *states; int state_count, state_cap;
@@ -941,6 +956,7 @@ struct cui_ctx {
     cui_id hot, hot_layer;          /* topmost interactive item under the mouse */
     cui_id scroll_target;           /* topmost scroll area under the mouse */
     cui_id active;                  /* item being pressed/dragged */
+    bool active_clicked;            /* active press already fired r.clicked */
     cui_id focus;                   /* keyboard focus */
     bool focus_visible;             /* focus came from the keyboard */
     cui_id focus_next_request;

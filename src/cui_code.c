@@ -1159,9 +1159,11 @@ static bool cui__json_view_ex_body(cui_ctx *ui, const char *id_str, const char *
     int outer = cui__node_new(ui, id);
     cui_node *on = &ui->nodes[outer];
     on->w = CUI_FILL;
-    on->radius = CUI_CORNERS(ui->theme.radius_control);
-    on->bg = ui->mode == CUI_THEME_DARK ? cui_mix(CUI_C(ui, SURFACE), CUI_C(ui, BACKGROUND), 0.4f) : CUI_C(ui, SURFACE_MUTED);
-    on->border = 1; on->border_color = CUI_C(ui, BORDER);
+    if (!o->plain) {   /* plain: the app draws what is behind the tree */
+        on->radius = CUI_CORNERS(ui->theme.radius_control);
+        on->bg = ui->mode == CUI_THEME_DARK ? cui_mix(CUI_C(ui, SURFACE), CUI_C(ui, BACKGROUND), 0.4f) : CUI_C(ui, SURFACE_MUTED);
+        on->border = 1; on->border_color = CUI_C(ui, BORDER);
+    }
     on->flags |= CUI_NF_CLIP;   /* the outline is drawn over the title bar */
     cui__open(ui, outer);
     cui_box sb;

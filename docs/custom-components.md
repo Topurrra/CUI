@@ -102,7 +102,7 @@ All coordinates are in points; CUI handles the display scale.
 | `cui_draw_text(ui, font, size, pos, color, text, len)` | `len` -1 for the whole string |
 | `cui_draw_icon(ui, CUI_ICON_*, rect, size, color)` | Centered in `rect` |
 | `cui_draw_image(ui, texture, rect, uv, radius, tint)` | Rounded images too |
-| `cui_push_clip(ui, r)` / `cui_pop_clip(ui)` | |
+| `cui_push_clip(ui, r)` / `cui_pop_clip(ui)` | Nest up to 64 deep; a push past that keeps the clip around it, and its pop still matches it |
 | `cui_measure_text(ui, font, size, text, len)` | Width, height and metrics |
 
 Rounded rectangles and shadows are signed distance fields evaluated per pixel: corners are smooth at any size, and a border is part of the same shape, so there are no seams.
