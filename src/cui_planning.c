@@ -170,7 +170,10 @@ bool cui_kanban_card_begin(cui_ctx *ui, int card_id) {
     if (!b) { cui__open(ui, cui__node_new(ui, 0)); cui_push_id_int(ui, card_id); return false; }
     cui__kb_state *st = b->st;
     cui_id kid = cui__hash(&card_id, sizeof card_id, b->id ^ 0xCA2Du);
+    /* a press may start a drag, so the card reports its click on release even with click-on-press */
+    cui_push_click_on_press(ui, false);
     cui_interact r = cui__interact(ui, kid, CUI_IF_FOCUSABLE);
+    cui_pop_click_on_press(ui);
     cui_rect kr = cui__prev_rect(ui, kid);   /* the layout slot, without the shift */
     bool dragged = st->drag_card == card_id;
     cui__kb_card_state *cs = cui_state(ui, kid ^ 0x51u, sizeof *cs);
@@ -446,9 +449,11 @@ static int cui__week_calendar_ex_body(cui_ctx *ui, const char *id_str, cui_date 
     int outer = cui__node_new(ui, id);
     cui_node *on = &ui->nodes[outer];
     on->w = CUI_FILL;
-    on->radius = CUI_CORNERS(ui->theme.radius_panel);
-    on->border = 1; on->border_color = CUI_C(ui, BORDER);
-    on->bg = CUI_C(ui, SURFACE);
+    if (!o->plain) {   /* plain: the app draws what is behind the week */
+        on->radius = CUI_CORNERS(ui->theme.radius_panel);
+        on->border = 1; on->border_color = CUI_C(ui, BORDER);
+        on->bg = CUI_C(ui, SURFACE);
+    }
     on->flags |= CUI_NF_CLIP;
     cui__open(ui, outer);
     /* narrower than seven readable days, the week scrolls sideways */
@@ -822,9 +827,11 @@ static int cui__gantt_ex_body(cui_ctx *ui, const char *id_str, cui_gantt_task *t
     int outer = cui__node_new(ui, id);
     cui_node *on = &ui->nodes[outer];
     on->dir = CUI_ROW; on->w = CUI_FILL; on->align = CUI_ALIGN_STRETCH;
-    on->radius = CUI_CORNERS(ui->theme.radius_panel);
-    on->border = 1; on->border_color = CUI_C(ui, BORDER);
-    on->bg = CUI_C(ui, SURFACE);
+    if (!o->plain) {   /* plain: the app draws what is behind the chart */
+        on->radius = CUI_CORNERS(ui->theme.radius_panel);
+        on->border = 1; on->border_color = CUI_C(ui, BORDER);
+        on->bg = CUI_C(ui, SURFACE);
+    }
     on->flags |= CUI_NF_CLIP;
     cui__open(ui, outer);
     /* task list */

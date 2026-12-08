@@ -816,10 +816,12 @@ static void cui__ne_build_canvas(cui_ctx *ui, cui__ne_build *b, const cui_node_e
     bool dark = ui->mode == CUI_THEME_DARK;
     n->w = o->width.kind == CUI_SIZE_FIT && o->width.value == 0 ? CUI_FILL : o->width;
     n->h = o->height.kind == CUI_SIZE_FIT && o->height.value == 0 ? CUI_PX(440) : o->height;
-    n->bg = dark ? cui_mix(CUI_C(ui, BACKGROUND), CUI_C(ui, SURFACE), 0.45f) : CUI_C(ui, SURFACE_MUTED);
-    n->border = 1;
-    n->border_color = CUI_C(ui, BORDER);
-    n->radius = CUI_CORNERS(ui->theme.radius_panel);
+    if (!o->plain) {   /* plain: the app draws what is behind the canvas; the focus ring stays */
+        n->bg = dark ? cui_mix(CUI_C(ui, BACKGROUND), CUI_C(ui, SURFACE), 0.45f) : CUI_C(ui, SURFACE_MUTED);
+        n->border = 1;
+        n->border_color = CUI_C(ui, BORDER);
+        n->radius = CUI_CORNERS(ui->theme.radius_panel);
+    }
     n->flags |= CUI_NF_CLIP;
     n->pad[0] = n->pad[1] = n->pad[2] = n->pad[3] = 12;
     n->gap = 8;
@@ -2155,7 +2157,7 @@ bool cui_board_begin_ex(cui_ctx *ui, const char *id_str, cui_node_view *view, co
         /* no zoom during a resize: its edges follow the pointer's travel from the press, at the press's zoom */
         if (st->mode != BD_RESIZE) cui__nc_wheel(ui, &b->v, cui__bd_scroll_id(b->id));
         /* the keys are not the board's while a popup or a modal it is not in covers it */
-        bool covered = cui__keys_covered(ui) || (ui->prev_modal.id && !cui__layer_in_modal(ui, ui->current_layer, ui->prev_modal.id));
+        bool covered = cui__keys_covered(ui) || (ui->prev_modal.id && !cui__layer_in_modal(ui, ui->current_layer, ui->prev_modal.id, false));
         if (focus_mine && !ui->edit_prev && !covered) cui__bd_keys(ui, b, prev);
     }
     if (st->frame_all && b->v.has_rect) {

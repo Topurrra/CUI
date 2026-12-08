@@ -921,7 +921,7 @@ if (!cui_json_view(ui, "response", body, .expand_depth = 1)) { /* not valid JSON
 
 Collapsed objects and arrays show their size; click an object's or an array's row to fold or unfold it.
 
-Returns true when the text is valid JSON. When it is not, the call returns false and the view shows the reason with the line and column where parsing stopped. `body` is your string. It is parsed again on every frame and nothing of it is kept. The library remembers which objects and arrays are folded, under `id` and by their position in the document, so a document with a different shape should get a different `id`. `expand_depth` is the number of levels open at first (2), and applies only the first time an `id` shows valid JSON. A document of more than `max_nodes` values (4,096 by default) or 64 levels is reported as invalid, as too large or nested too deeply. A bigger `max_nodes` takes bigger documents, at the cost of parsing them on every frame.
+Returns true when the text is valid JSON. When it is not, the call returns false and the view shows the reason with the line and column where parsing stopped. `body` is your string. It is parsed again on every frame and nothing of it is kept. The library remembers which objects and arrays are folded, under `id` and by their position in the document, so a document with a different shape should get a different `id`. `expand_depth` is the number of levels open at first (2), and applies only the first time an `id` shows valid JSON. A document of more than `max_nodes` values (4,096 by default) or 64 levels is reported as invalid, as too large or nested too deeply. A bigger `max_nodes` takes bigger documents, at the cost of parsing them on every frame. `plain` leaves out the viewer's own background, border and rounded corners, so the tree sits on whatever you draw behind it.
 
 A click on a row selects that value, and an object or array row also folds or opens as before. `cui_json_view_selected_path(ui, id)` and `cui_json_view_selected_value(ui, id)` then answer the selected value's path, such as `items[2].name` (with `["two words"]` for a key that isn't a plain name, and `""` for the whole document), and its text: a string without its quotes and with its escapes decoded, a number, `true`, `false` or `null` as written, or the JSON of an object or array. Both are `NULL` until something is selected, so an app can offer Copy value and Copy path. Call them in the same id scope as the viewer; before the viewer in a frame they answer the last frame's selection.
 
@@ -1415,6 +1415,19 @@ if (r.selection_changed && selected >= 0)
     show_details(&spans[selected]);       /* name, duration, children... */
 ```
 
+By default `color_key` cycles through six theme series colors. For seven categories, pass seven hues in `.colors`. Theme tokens and literal RGBA colors can share an array:
+
+```c
+const cui_color colors[] = { CUI_COLOR_SERIES(0), CUI_COLOR_SERIES(1), CUI_COLOR_SERIES(2),
+                             CUI_COLOR_SERIES(3), CUI_COLOR_SERIES(4), CUI_COLOR_SERIES(5), CUI_RGB(0xc73535) };
+cui_flame_graph(ui, "capture", spans, span_count, &view, &selected,
+                .height = 240, .colors = colors, .color_count = 7);
+```
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="images/components/span-palette-dark.png"><img src="images/components/span-palette.png" alt="Read and Present share a hue in the default chart; the chart below gives each of the seven steps its own hue"></picture>
+
+The array is read during the call. With `n` colors, `key % n` chooses a hue and `(key / n) % 3` its shade. The key is `color_key` when nonzero, or a hash of the span name otherwise. A null array or nonpositive count keeps the default colors and shades.
+
 A time ruler along the top picks its unit from the zoom (ns, µs, ms or s; past 20 seconds it steps like a clock and labels ticks as "4 min 50 s" or "33 d 10 h") and thins its ticks on a narrow panel; faint lines carry the ticks down through the rows. Spans take their color from the series palette, hashed from the name (or from `color_key` when you set one) so a function keeps its color across frames; the selected span gets the accent outline. Labels show inside spans that have room and are cut with an ellipsis, staying in the visible part of a span that runs off the edge. Spans thinner than a point are merged with their neighbours into a quiet gray run, so a capture zoomed out never turns into noise.
 
 The wheel scrolls deep stacks vertically; on the time ruler or when all rows fit, it zooms at the pointer. Ctrl/Cmd+vertical wheel zooms anywhere. Shift+wheel or a sideways scroll pans time, and dragging pans sideways and up and down. See the [chart interaction matrix](chart-navigation.md). Click a span to select it (empty space clears the selection); double-click it to zoom until it fills the view, or double-click empty space to fit everything. Hovering a span shows its name, its duration and its share of its parent (or of the view, for the top row). With the graph focused, Left and Right move to the previous or next span in the row, Up to the parent and Down to the first child, and the view follows the selection; Shift+Left and Right pan, + and - zoom, Enter or Space zooms to the selection, Home or F fits everything, and Esc fits everything or, when everything is already in view, clears the selection. Zooming to a span and fitting animate, and snap with reduced motion.
@@ -1707,7 +1720,7 @@ static const cui_graph_edge edges[] = { { 0, 1 }, { 1, 2 } };
 cui_graph_view(ui, "deps", nodes, 3, edges, 2, .selected = &selected, .height = 340);
 ```
 
-Each edge points into a later layer. A cycle is broken for the layout but still drawn. An edge that skips layers is routed between the nodes, not through them, and the order within each layer is chosen to cross fewer edges. Hovering or selecting a node lights up what it depends on and what depends on it, and dims the rest. The wheel zooms around the pointer, including when the graph is inside a zoomed node editor card. Dragging pans, a click selects, and a double click activates. With the graph focused, the arrows move along edges or to the neighbour in the same layer, + and - zoom, F fits, and Esc clears. `top_down` stacks the layers instead of placing them side by side. The layout runs once when the graph changes: 400 nodes with 900 edges take about 20 ms.
+Each edge points into a later layer. A cycle is broken for the layout but still drawn. An edge that skips layers is routed between the nodes, not through them, and the order within each layer is chosen to cross fewer edges. Hovering or selecting a node lights up what it depends on and what depends on it, and dims the rest. The wheel zooms around the pointer, including when the graph is inside a zoomed node editor card. Dragging pans, a click selects, and a double click activates. With the graph focused, the arrows move along edges or to the neighbour in the same layer, + and - zoom, F fits, and Esc clears. `top_down` stacks the layers instead of placing them side by side. The layout runs once when the graph changes: 400 nodes with 900 edges take about 20 ms. `plain` leaves out the graph's background, border and rounded corners, so it sits on whatever you draw behind it; panning, zooming and the focus ring stay.
 
 ### Link graph
 
@@ -1756,7 +1769,7 @@ cui_trace_view(ui, "trace", tracks, 3, spans, span_count, &view, &selected,
 
 Each thread, process or service has a lane of nested spans, drawn like the flame graph and sharing its colors and ruler. Markers (vsync, a GC pause, a deploy) run across every lane, with their names in a strip under the ruler. The wheel scrolls the lane names or overflowing rows; on the ruler, marker strip or a plot whose rows fit, it zooms at the pointer. Ctrl/Cmd+vertical wheel zooms anywhere. Shift+wheel or sideways scroll pans time. See the [chart interaction matrix](chart-navigation.md). Dragging pans, a click selects, and a double click zooms to a span. Shift+drag measures a range, which `view.mark_start` and `mark_end` hold and the ruler labels with its length. A click on a lane's name folds it to its top row, and `collapsed` keeps that in your track array. With the viewer focused, Left and Right step along the row, Up goes to the parent and Down to the first child. + and - zoom, Enter zooms to the selection, F fits, and Esc clears the measurement and then the selection. Only the rows and spans in view are visited, and spans thinner than a point merge into runs, so 200,000 spans take under a millisecond a frame. Below 560 points the lane names get a narrower column.
 
-The trace result's `view_changed` flag also reports updates to the measurement, including when Esc clears it.
+The trace result's `view_changed` flag also reports updates to the measurement, including when Esc clears it. Pass the same `.colors` and `.color_count` as the [flame graph](#flame-graph) to give matching keys the same colors in both charts.
 
 Links draw dependencies between spans, such as a request and the work it caused or a message and the job it started. Each `cui_trace_link` names two spans by their index in the sorted array and is drawn as a curve from the end of `from` to the start of `to`, across lanes, with an arrowhead at `to`; a link that runs back in time bends into an S. `tone` picks the color (`CUI_TONE_NEUTRAL` is the emphasis color), `width` the line width and `dashed` marks a weaker or inferred dependency. A link is drawn when the time range it covers meets the view, and an end out of view runs to the edge. Links of a folded lane meet its top row. Links touching the selected or hovered span, and the link under the pointer, are drawn bright and the rest subdued; the result's `hovered_link` says which link the pointer is on when no span is under it, so you can show your own tooltip. `cui_trace_span_rect(ui, cui_last_id(ui), &spans[i])` right after the call says where a span was drawn, for overlays of your own.
 
@@ -1892,7 +1905,7 @@ cui_coverage_result r = cui_coverage(ui, "coverage", files, 2);
 if (r.activated >= 0) open_file(files[r.activated].path);
 ```
 
-Each folder sums up what it holds, and a row for all files sits on top. Lines show as a bar and a percentage, with branches and functions beside them. They are colored red below `low` (50%), amber below `high` (80%) and green above. A click on a column's title sorts by it, and a second click reverses the order; folders stay above files. A click on a folder folds it. Up and Down move the selection, Left and Right fold and unfold a folder, and Enter folds a folder or, on a file, reports `activated`, as a double click does. A hover shows the counts behind the percentages. On a phone only the lines column is shown.
+Each folder sums up what it holds, and a row for all files sits on top. Lines show as a bar and a percentage, with branches and functions beside them. They are colored red below `low` (50%), amber below `high` (80%) and green above. A click on a column's title sorts by it, and a second click reverses the order; folders stay above files. A click on a folder folds it. Up and Down move the selection, Left and Right fold and unfold a folder, and Enter folds a folder or, on a file, reports `activated`, as a double click does. A hover shows the counts behind the percentages. On a phone only the lines column is shown. `plain` leaves out the tree's own surface, border and rounded corners, so it sits on whatever you draw behind it; the header band and the focus ring stay.
 
 ### Blame
 
@@ -2109,6 +2122,8 @@ Drag an event to move it (it snaps to 15 minutes and keeps its length) or pull i
 
 The calendar checks the drag threshold through the release frame in both modes. A drag ends when the event list shrinks, the calendar is disabled or `read_only` changes. Moving an event again takes a new press.
 
+`plain` leaves out the calendar's own surface, border and rounded corners, so the grid sits on whatever you draw behind it; without the frame, the grid stays open at its right and bottom edges.
+
 ### Month calendar
 
 A month grid with the events of each day, for schedules and planners.
@@ -2154,6 +2169,8 @@ Drag a bar to reschedule it, or drag either end to change its length. Bars are c
 
 In read-only mode, clicking a bar or pressing Enter or Space on the focused task returns its index. Moving and resizing are disabled.
 
+`plain` leaves out the chart's own surface, border and rounded corners, so it sits on whatever you draw behind it; the header bands, the line between the task list and the timeline, and the fade at the timeline's edge (in the color of the nearest opaque background) stay.
+
 ### Node editor
 
 A canvas of nodes joined by curved links, for shader graphs, audio patching or visual scripting.
@@ -2184,6 +2201,8 @@ if (cui_node_editor_begin(ui, "material", &view, .height = CUI_PX(480), .minimap
 You own the graph: node, pin and link ids are your integers, the editor moves the positions you pass and reports links made, links removed and nodes deleted, and you change your data. Scroll to zoom around the pointer (25% to 200%); pan with the middle button, or hold Space and drag. Click a node to select it, Shift or Ctrl click to add to the selection, drag on the empty canvas for a marquee, and drag a node to move it with the rest of the selection, which lifts while it moves. Drag from a pin to make a link: the wire follows the pointer, pins it can join show a ring, and it snaps to the nearest one. Pins of one `type` share a color from the series palette and only join their own type (0 joins anything); an input takes one link, so a new one replaces the old. Drag a link's input end off its pin to detach it, or click a wire and press Delete. With the keyboard, Tab moves through the nodes (focusing a node selects it), the arrow keys move the selection (Shift for single points), Delete or Backspace removes it, Ctrl+A selects every node, F frames them all, + and - zoom, 0 returns to 100% and Esc drops a wire or clears the selection. The editor draws its cards, labels, pins and wires at the zoom, so they stay sharp. Components in `cui_node_content` are laid out at 100% and scaled with the view: they work at any zoom, but their text is sharpest at 100% and below, and menus they open are placed for 100%. Links cannot be made from the keyboard.
 
 A card can show a state, for a graph that runs (a workflow, a build): `.accent` (a color or a token such as `CUI_COLOR_SUCCESS`) tints its title row and draws a stripe down its left edge, and `.badge` puts a small pill with a word at the right of the title, in `.badge_tone`. `cui_node_select(ui, id, focus)`, called between begin and end, selects one node from code, for a node the app just added or one picked from a list; with `focus` its card takes the keyboard, so the arrows, Delete and Tab go on from there. A menu of your own that adds or links nodes (opened with `cui_context_menu_open_at`) gives the keyboard to its items once the card lets go of it (`cui_focus_set(ui, 0, false)`), and `cui_node_select` hands it back.
+
+`plain` leaves out the editor's own background, border and rounded corners, so the canvas sits on whatever you draw behind it, such as a panel of your own. Everything else stays: the grid (`no_grid` turns it off), the cards and links, panning and zooming, the clip to its rectangle and the keyboard focus ring.
 
 ### Board
 

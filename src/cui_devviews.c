@@ -543,9 +543,11 @@ cui_coverage_result cui_coverage_ex(cui_ctx *ui, const char *id_str, const cui_c
     cui_node *on = &ui->nodes[outer];
     on->w = o->width.kind ? o->width : CUI_FILL;
     on->h = o->height < 0 ? CUI_FILL : CUI_PX(o->height > 0 ? o->height : CUI_MIN(360.0f, CUI__COV_ROW * (nr + 1) + 4));
-    on->radius = CUI_CORNERS(ui->theme.radius_control);
-    on->border = 1; on->border_color = CUI_C(ui, BORDER);
-    on->bg = CUI_C(ui, SURFACE);
+    if (!o->plain) {   /* plain: the app draws what is behind the tree; the focus ring stays */
+        on->radius = CUI_CORNERS(ui->theme.radius_control);
+        on->border = 1; on->border_color = CUI_C(ui, BORDER);
+        on->bg = CUI_C(ui, SURFACE);
+    }
     on->flags |= CUI_NF_CLIP;
     cui__open(ui, outer);
     cui_push_id(ui, id_str);

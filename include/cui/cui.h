@@ -788,6 +788,9 @@ CUI_API void cui_split_end(cui_ctx *ui);
 /* ------------------------------------------------------------------------ */
 
 CUI_API cui_id cui_make_id(cui_ctx *ui, const char *str);
+/* Make the ids that follow, until the matching cui_pop_id, from this scope (or
+ * use cui_id_scope). Up to 64 scopes nest; ids under a push past that are made
+ * as in the 64th, and its pop still matches it. */
 CUI_API void cui_push_id(cui_ctx *ui, const char *str);
 CUI_API void cui_push_id_int(cui_ctx *ui, int value);
 CUI_API void cui_pop_id(cui_ctx *ui);
@@ -813,8 +816,26 @@ CUI_API cui_id cui_focus_get(cui_ctx *ui);
 CUI_API void cui_focus_set(cui_ctx *ui, cui_id id, bool visible);
 CUI_API void cui_focus_select_all(cui_ctx *ui, cui_id id);   /* gives the keyboard to the text field with this id and selects all its text (a find bar opened again) */
 CUI_API bool cui_is_disabled(cui_ctx *ui);
+/* Disable the following widgets until the matching cui_pop_disabled (or use
+ * cui_disabled_scope); inside a disabled scope everything is disabled. Up to 32
+ * scopes nest; a push past that keeps the state around it and still needs its pop. */
 CUI_API void cui_push_disabled(cui_ctx *ui, bool disabled);
 CUI_API void cui_pop_disabled(cui_ctx *ui);
+/* Trigger click actions on left mouse press instead of release (default: false).
+ * Persists across frames. Drag-capable controls (sliders, swipe rows, scrub
+ * numbers, canvases) still wait for release so dragging and clicking stay
+ * distinct. */
+CUI_API void cui_set_click_on_press(cui_ctx *ui, bool enabled);
+/* Whether click actions currently trigger on left mouse press (top of the
+ * click-on-press scope stack, or the global setting if no scope is active). */
+CUI_API bool cui_is_click_on_press(cui_ctx *ui);
+/* Override click-on-press for the following widgets until the matching
+ * cui_pop_click_on_press (or use cui_click_on_press_scope). Overrides work in
+ * both directions (true inside false, or false inside true). Up to 32 overrides
+ * fit; further pushes keep the current mode and still require matching pops. */
+CUI_API void cui_push_click_on_press(cui_ctx *ui, bool enabled);
+/* End the most recent cui_push_click_on_press override. */
+CUI_API void cui_pop_click_on_press(cui_ctx *ui);
 /* Restrict Tab / Shift+Tab navigation to widgets built inside the active scope
  * (for example, the focused pane in a multi-pane workspace). An inactive scope
  * and its descendants remain clickable but outside the Tab order. With no active
@@ -1086,10 +1107,12 @@ typedef struct cui_tour_opts {
 enum { CUI_TOUR_NONE = 0, CUI_TOUR_NEXT, CUI_TOUR_BACK, CUI_TOUR_DONE, CUI_TOUR_SKIPPED };
 /* What happened this frame: one of CUI_TOUR_*. */
 CUI_API int cui_tour_ex(cui_ctx *ui, const char *id, const cui_tour_step *steps, int count, int *step, const cui_tour_opts *opts);
+/* Open, close, toggle or read a popover by the id it began with, from its id scope. Close,
+ * toggle and read also work from inside its block and from the popovers in it; open there
+ * opens a popover of that id declared in the block. Once that one exists, all four use it,
+ * also while it is closed. */
 CUI_API void cui_popover_open(cui_ctx *ui, const char *id);
-/* Closes the popover with this id. TRAP: a popover pushes its own id while it builds its content, so inside a
- * popover block cui_popover_close(ui, "same-id") builds the id under that pushed scope and misses the popover.
- * From inside a popover use cui_popover_close_self; from outside (a button that opened it) this is fine. */
+/* Closes the popover with this id, also from inside its own block (see above). */
 CUI_API void cui_popover_close(cui_ctx *ui, const char *id);
 /* Closes the innermost open popover or menu from inside its content (between its begin and end). */
 CUI_API void cui_popover_close_self(cui_ctx *ui);
@@ -1192,7 +1215,8 @@ CUI_API bool cui_edit_command(cui_ctx *ui, cui_edit_cmd cmd);
 CUI_API void cui_input_use_edit_menu(cui_ctx *ui, bool on);
 
 /* Tooltip for the previous component. The first hover waits for the delay,
- * measured in elapsed time even when the app sleeps between frames. */
+ * measured in elapsed time even when the app sleeps between frames. The text is
+ * copied, up to 255 bytes, and ends before a UTF-8 character that does not fit whole. */
 CUI_API void cui_tooltip(cui_ctx *ui, const char *text);
 typedef struct cui_tooltip_opts {
     int _;
@@ -1214,7 +1238,9 @@ typedef struct cui_dialog_opts {
     bool resizable;            /* the edges and corners resize it, down to a minimum size; the content is clipped when it no longer fits */
 } cui_dialog_opts;
 /* Modal dialog. Shown while *open is true; closing sets it to false.
- * Escape leaves a focused text field before it can dismiss the dialog. */
+ * Escape leaves a focused text field before it can dismiss the dialog.
+ * Closing gives the focus back to the control that had it on opening, unless
+ * the focus left the dialog or another modal is open over that control. */
 CUI_API bool cui_dialog_begin(cui_ctx *ui, const char *title, bool *open, const cui_dialog_opts *opts);
 CUI_API void cui_dialog_end(cui_ctx *ui);
 /* A right-aligned row for dialog actions. */
@@ -1496,6 +1522,7 @@ typedef struct cui_table_opts {
     bool striped;
     bool compact;              /* rows at least 36 points tall instead of 44 */
     bool selectable;           /* rows take keyboard focus and show the hand cursor (pass the chosen row's state to `cui_table_row`) */
+    bool plain;                /* no surface, border or rounded corners: the table sits on what you draw behind it */
 } cui_table_opts;
 CUI_API bool cui_table_begin_ex(cui_ctx *ui, const char *id, const cui_table_column *columns, int column_count, const cui_table_opts *opts);
 /* Begin a row. Returns true when the row is clicked. */
@@ -1504,6 +1531,20 @@ CUI_API bool cui_table_row(cui_ctx *ui, bool selected);
  * call) in view with the least movement, as cui_scroll_reveal does, from the latest layout.
  * Only a table with `height` scrolls; others, and a row not laid out yet, are left alone. */
 CUI_API void cui_table_reveal_row(cui_ctx *ui, int row);
+/* Inside a cui_table block: a group header row whose cells follow, as after
+ * cui_table_row. It draws a chevron at the start of its first cell, before the
+ * cells you add (the group's name, its totals). A click, Enter or Space toggles
+ * *open; Right opens and Left closes (the other way round right to left). It
+ * always takes keyboard focus, whatever `selectable` says, and is never drawn
+ * selected. It takes no row number, so cui_table_reveal_row counts only
+ * cui_table_row calls, and the stripes start again after it. Add the group's
+ * rows only while *open is true, sorted as you like. Returns true on the frame
+ * *open changes. */
+typedef struct cui_table_group_row_opts {
+    int _;
+    bool disabled;             /* cannot be toggled or focused; the chevron is dimmed */
+} cui_table_group_row_opts;
+CUI_API bool cui_table_group_row_ex(cui_ctx *ui, bool *open, const cui_table_group_row_opts *opts);
 /* Next cell; put any components inside, or use cui_table_cell_text. */
 CUI_API void cui_table_cell(cui_ctx *ui);
 CUI_API void cui_table_cell_text(cui_ctx *ui, const char *text);
@@ -2261,6 +2302,7 @@ typedef struct cui_json_opts {
     int expand_depth;          /* levels of the tree that start open, default 2 */
     float max_height;          /* points; taller content scrolls. 0 shows everything */
     int max_nodes;             /* the most values a document may hold before it shows as too large, default 4096 */
+    bool plain;                /* no background, border or rounded corners: the tree sits on what you draw behind it */
 } cui_json_opts;
 CUI_API bool cui_json_view_ex(cui_ctx *ui, const char *id, const char *json, const cui_json_opts *opts);
 /* The node a click selected in the JSON viewer, NULL until one is. Its path is dotted keys with
@@ -3853,6 +3895,7 @@ typedef struct cui_week_opts {
     float hour_height;         /* points per hour, default 52 */
     cui_size height;
     bool read_only;
+    bool plain;                /* no surface, border or rounded corners: the grid sits on what you draw behind it */
 } cui_week_opts;
 /* Returns the activated event index or -1. Read-only events still activate.
  * Pointer activation requires staying within the drag threshold through release.
@@ -3928,6 +3971,7 @@ typedef struct cui_gantt_opts {
     cui_size height;
     int today;                 /* day to mark as today, counted from `origin`, with an accent line and a "Today" chip; 0 marks none */
     bool read_only;
+    bool plain;                /* no surface, border or rounded corners: the chart sits on what you draw behind it */
 } cui_gantt_opts;
 /* Returns the activated task index or -1. Read-only tasks still activate.
  * A drag ends when the task list shrinks, the chart is disabled or
@@ -4354,6 +4398,7 @@ typedef struct cui_node_editor_opts {
     float min_zoom, max_zoom;  /* default 0.25 .. 2 */
     bool no_grid;
     bool minimap;              /* an overview of the graph in the bottom right corner; click it to move there */
+    bool plain;                /* no background or border: the canvas sits on what you draw behind it */
 } cui_node_editor_opts;
 CUI_API bool cui_node_editor_begin_ex(cui_ctx *ui, const char *id, cui_node_view *view, const cui_node_editor_opts *opts);
 CUI_API void cui_node_editor_end(cui_ctx *ui);
@@ -5682,6 +5727,8 @@ typedef struct cui_flame_opts {
     float height;              /* default: fits the rows (up to 360) */
     float row_height;          /* default 20 */
     double min_range;          /* deepest zoom in seconds, default 1e-8 */
+    const cui_color *colors;   /* span colors, theme tokens or RGBA, read during the call; `NULL`: the six series colors */
+    int color_count;           /* number of `colors`; 0 or less: the six series colors */
 } cui_flame_opts;
 typedef struct cui_flame_result {
     bool selection_changed;    /* *selected changed (click or keys) */
@@ -6469,6 +6516,7 @@ typedef struct cui_graph_opts {
     float height;
     bool top_down;             /* layers stack from top to bottom instead of running side by side */
     int *selected;             /* the selected node or -1, kept by you; `NULL` keeps it in the component */
+    bool plain;                /* no background or border: the graph sits on what you draw behind it */
 } cui_graph_opts;
 typedef struct cui_graph_result {
     int clicked;               /* node clicked this frame, or -1 */
@@ -6561,6 +6609,8 @@ typedef struct cui_trace_opts {
     int marker_count;                /* number of `markers` */
     const cui_trace_link *links;     /* dependencies drawn as curves between spans */
     int link_count;                  /* number of `links` */
+    const cui_color *colors;         /* span colors, as in cui_flame_opts; `NULL`: the six series colors */
+    int color_count;                 /* number of `colors`; 0 or less: the six series colors */
 } cui_trace_opts;
 typedef struct cui_trace_result {
     bool selection_changed;    /* `*selected` changed this frame (click or keys) */
@@ -6747,7 +6797,13 @@ typedef struct cui_coverage_file {
     int functions;                   /* functions in the file */
     int functions_hit;               /* functions the tests called */
 } cui_coverage_file;
-typedef struct cui_coverage_opts { int _; cui_size width; float height; float low, high; /* percent; default 50 and 80 */ } cui_coverage_opts;
+typedef struct cui_coverage_opts {
+    int _;
+    cui_size width;
+    float height;
+    float low, high;           /* percent; default 50 and 80 */
+    bool plain;                /* no surface, border or rounded corners: the tree sits on what you draw behind it */
+} cui_coverage_opts;
 typedef struct cui_coverage_result {
     int activated;             /* file opened this frame (Enter or a double-click), or -1 */
     float lines;               /* percent of all lines covered */
@@ -7374,6 +7430,7 @@ CUI_API const cui_draw_data *cui_get_draw_data(cui_ctx *ui);
 #define cui_id_seed(ui, seed)   CUI__SCOPE(cui_push_id_scope((ui), (seed)), cui_pop_id_scope(ui))
 #define cui_overlay(ui, id, rect) CUI__SCOPE(cui_overlay_begin((ui), (id), (rect)), cui_overlay_end(ui))
 #define cui_disabled_scope(ui, d) CUI__SCOPE(cui_push_disabled((ui), (d)), cui_pop_disabled(ui))
+#define cui_click_on_press_scope(ui, on) CUI__SCOPE(cui_push_click_on_press((ui), (on)), cui_pop_click_on_press(ui))
 #define cui_focus_scope(ui, id, active) CUI__SCOPE(cui_push_focus_scope((ui), (id), (active)), cui_pop_focus_scope(ui))
 
 #define cui_text(ui, text, ...)             cui_text_ex((ui), (text), CUI__OPTS(cui_text_opts, __VA_ARGS__))
@@ -7422,6 +7479,7 @@ CUI_API const cui_draw_data *cui_get_draw_data(cui_ctx *ui);
 #define cui_list_item(ui, title, ...)       cui_list_item_ex((ui), (title), CUI__OPTS(cui_list_item_opts, __VA_ARGS__))
 #define cui_virtual_list(ui, id, n, rh, h, first, last) CUI__SCOPE(cui_virtual_list_begin((ui), (id), (n), (rh), (h), (first), (last)), cui_virtual_list_end(ui))
 #define cui_table(ui, id, cols, ncols, ...) CUI__SCOPE_IF(cui_table_begin_ex((ui), (id), (cols), (ncols), CUI__OPTS(cui_table_opts, __VA_ARGS__)), cui_table_end(ui))
+#define cui_table_group_row(ui, open, ...)  cui_table_group_row_ex((ui), (open), CUI__OPTS(cui_table_group_row_opts, __VA_ARGS__))
 #define cui_line_chart(ui, id, s, n, ...)   cui_line_chart_ex((ui), (id), (s), (n), CUI__OPTS(cui_chart_opts, __VA_ARGS__))
 #define cui_bar_chart(ui, id, s, n, ...)    cui_bar_chart_ex((ui), (id), (s), (n), CUI__OPTS(cui_chart_opts, __VA_ARGS__))
 #define cui_donut_chart(ui, id, v, l, n, ...) cui_donut_chart_ex((ui), (id), (v), (l), (n), CUI__OPTS(cui_chart_opts, __VA_ARGS__))

@@ -29,6 +29,7 @@ void cui__draw_reset(cui_ctx *ui) {
     cui_draw_list *dl = &ui->dl;
     dl->vtx_count = dl->idx_count = dl->cmd_count = 0;
     dl->clip_depth = 1;
+    dl->clip_overflow = 0;
     cui_rect full = { 0, 0, ui->vw * ui->scale, ui->vh * ui->scale };
     dl->clip_stack[0] = full;
     dl->xform_depth = 1;
@@ -90,17 +91,22 @@ void cui_push_clip(cui_ctx *ui, cui_rect r) {
     cui_draw_list *dl = &ui->dl;
     float s = ui->scale;
     r.x *= s; r.y *= s; r.w *= s; r.h *= s;
+    /* past the stack's capacity, drawing stays inside the parent clip until the matching pop; the group's stack
+       starts inside this one and is never deeper, so it skips the same pushes */
+    if (dl->clip_depth >= (int)CUI_COUNTOF(dl->clip_stack)) { dl->clip_overflow++; return; }
     cui_rect cur = dl->clip_stack[dl->clip_depth - 1];
-    if (dl->clip_depth < 64) dl->clip_stack[dl->clip_depth++] = cui__rect_intersect(cur, cui__clip_px(r, dl->xform_stack[dl->xform_depth - 1]));
-    if (dl->group_on && dl->gclip_depth < 64) {   /* and in the group's space, which its commands keep */
+    dl->clip_stack[dl->clip_depth++] = cui__rect_intersect(cur, cui__clip_px(r, dl->xform_stack[dl->xform_depth - 1]));
+    if (dl->group_on && dl->gclip_depth < (int)CUI_COUNTOF(dl->gclip_stack)) {   /* and in the group's space, which its commands keep */
         cui_rect g = dl->gclip_stack[dl->gclip_depth - 1];
         dl->gclip_stack[dl->gclip_depth++] = cui__rect_intersect(g, cui__clip_px(r, cui__xf(ui)));
     }
 }
 
 void cui_pop_clip(cui_ctx *ui) {
-    if (ui->dl.clip_depth > 1) ui->dl.clip_depth--;
-    if (ui->dl.group_on && ui->dl.gclip_depth > 1) ui->dl.gclip_depth--;
+    cui_draw_list *dl = &ui->dl;
+    if (dl->clip_overflow > 0) { dl->clip_overflow--; return; }
+    if (dl->clip_depth > 1) dl->clip_depth--;
+    if (dl->group_on && dl->gclip_depth > 1) dl->gclip_depth--;
 }
 
 static void cui__set_texture(cui_ctx *ui, cui_texture t) { ui->dl.cur_tex = t; }

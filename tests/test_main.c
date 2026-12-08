@@ -54,6 +54,27 @@ static void click_at(cui_ctx *ui, build_fn fn, void *user, float x, float y) {
 
 static cui_vec2 center(cui_rect r) { cui_vec2 c = { r.x + r.w / 2, r.y + r.h / 2 }; return c; }
 
+/* `plain` components leave out their own fill and border. The tests draw this backdrop,
+ * which no theme uses, behind them and look for it where the container would cover it. */
+#define PLAIN_BACKDROP CUI_RGB(0xC81EA0)
+
+/** Render the 800 by 600 frame and say whether the pixel at (x, y) is the plain backdrop. */
+static bool shows_backdrop(cui_ctx *ui, float x, float y) {
+    enum { width = 800, height = 600, stride = width * 4 };
+    static unsigned char px[height * stride];
+    cui_sw_render(g_sw, cui_get_draw_data(ui), px, width, height, stride, CUI_SW_RGBA);
+    const unsigned char *p = &px[(int)y * stride + 4 * (int)x];
+    cui_color c = PLAIN_BACKDROP;
+    return p[0] == c.r && p[1] == c.g && p[2] == c.b;
+}
+
+/** Of the left edge's middle (where a border is) and a point 4 in from it (where only the
+ * fill is), how many show the backdrop: 0 with the container, 2 without it. */
+static int backdrop_points(cui_ctx *ui, cui_rect r) {
+    float y = r.y + r.h / 2;
+    return shows_backdrop(ui, r.x, y) + shows_backdrop(ui, r.x + 4, y);
+}
+
 /* ------------------------------------------------------------------------ */
 
 static void test_color(void) {
@@ -539,6 +560,130 @@ static void test_clipboard_api(void) {
     CHECK(cui_get_clipboard_text(bare) != NULL && cui_get_clipboard_text(bare)[0] == '\0');
     CHECK(strcmp(g_clip, "/home/ada/notes.txt") == 0);
     cui_destroy(bare);
+}
+
+/* The clip of the command that holds a fill of this color. */
+static cui_rect clip_of_fill(const cui_draw_data *dd, cui_color c) {
+    for (int k = 0; k < dd->command_count; k++) {
+        const cui_draw_cmd *cmd = &dd->commands[k];
+        for (uint32_t i = 0; i < cmd->index_count; i++) {
+            cui_color v = dd->vertices[dd->indices[cmd->index_offset + i]].color;
+            if (v.r == c.r && v.g == c.g && v.b == c.b && v.a == c.a) return cmd->clip;
+        }
+    }
+    return (cui_rect){ -1, -1, -1, -1 };
+}
+static bool rect_is(cui_rect r, float x, float y, float w, float h) { return r.x == x && r.y == y && r.w == w && r.h == h; }
+
+/* A push past the clip stack's capacity is dropped, and its matching pop must not then pop
+ * the parent: balanced pushes and pops keep drawing inside every ancestor (issue #184). */
+static void test_clip_stack_overflow(void) {
+    printf("clip stack: an overflowing push and its pop keep the parent clip\n");
+    cui_ctx *ui = cui_create(&(cui_ctx_desc){ .renderer = cui_sw_iface(g_sw) });
+    cui_set_viewport(ui, 100, 100, 1);
+    cui_color inside = CUI_RGB(0xff0000), after = CUI_RGB(0x00ff00), outside = CUI_RGB(0x0000ff);
+    cui_begin_frame(ui, 0);
+    for (int i = 0; i < 62; i++) cui_push_clip(ui, (cui_rect){ 0, 0, 100, 100 });
+    cui_push_clip(ui, (cui_rect){ 10, 10, 20, 20 });      /* the 64th entry fills the stack */
+    cui_push_clip(ui, (cui_rect){ 15, 15, 10, 10 });      /* dropped */
+    cui_push_clip(ui, (cui_rect){ 0, 0, 100, 100 });      /* dropped */
+    cui_draw_rect(ui, (cui_rect){ 0, 0, 100, 100 }, CUI_CORNERS(0), inside);
+    cui_pop_clip(ui);
+    cui_pop_clip(ui);
+    cui_draw_rect(ui, (cui_rect){ 0, 0, 100, 100 }, CUI_CORNERS(0), after);
+    for (int i = 0; i < 63; i++) cui_pop_clip(ui);
+    cui_pop_clip(ui);                                       /* one too many: the viewport stays */
+    cui_draw_rect(ui, (cui_rect){ 0, 0, 100, 100 }, CUI_CORNERS(0), outside);
+    cui_end_frame(ui);
+    const cui_draw_data *dd = cui_get_draw_data(ui);
+    CHECK(rect_is(clip_of_fill(dd, inside), 10, 10, 20, 20));
+    CHECK(rect_is(clip_of_fill(dd, after), 10, 10, 20, 20));
+    CHECK(rect_is(clip_of_fill(dd, outside), 0, 0, 100, 100));
+    /* a frame left with pushes past the capacity does not carry them into the next one */
+    cui_begin_frame(ui, 0);
+    for (int i = 0; i < 70; i++) cui_push_clip(ui, (cui_rect){ 10, 10, 20, 20 });
+    cui_end_frame(ui);
+    cui_begin_frame(ui, 0);
+    cui_push_clip(ui, (cui_rect){ 10, 10, 20, 20 });
+    cui_pop_clip(ui);
+    cui_pop_clip(ui);
+    cui_draw_rect(ui, (cui_rect){ 0, 0, 100, 100 }, CUI_CORNERS(0), outside);
+    cui_end_frame(ui);
+    CHECK(rect_is(clip_of_fill(cui_get_draw_data(ui), outside), 0, 0, 100, 100));
+    cui_destroy(ui);
+}
+
+/* The disabled stack holds 32 scopes. A push past them keeps the state of the scope around it,
+ * and its pop must not then end that scope. */
+static void test_disabled_scope_overflow(void) {
+    printf("disabled scopes: an overflowing push and its pop keep the parent's state\n");
+    cui_ctx *ui = new_ctx();
+    cui_begin_frame(ui, 0);
+    for (int i = 0; i < 31; i++) cui_push_disabled(ui, false);
+    cui_push_disabled(ui, true);                  /* the 32nd fills the stack */
+    cui_push_disabled(ui, false);                 /* past it */
+    CHECK(cui_is_disabled(ui));
+    cui_pop_disabled(ui);
+    CHECK(cui_is_disabled(ui));                   /* the pop matched the push past the stack */
+    cui_pop_disabled(ui);
+    CHECK(!cui_is_disabled(ui));
+    cui_push_disabled(ui, false);                 /* the stack is full again, all enabled */
+    cui_push_disabled(ui, true);                  /* past it: the scope around it holds */
+    cui_push_disabled(ui, true);
+    CHECK(!cui_is_disabled(ui));
+    cui_pop_disabled(ui);
+    cui_pop_disabled(ui);
+    CHECK(!cui_is_disabled(ui));
+    for (int i = 0; i < 32; i++) cui_pop_disabled(ui);
+    cui_pop_disabled(ui);                         /* one too many */
+    CHECK(!cui_is_disabled(ui));
+    cui_push_disabled(ui, true);                  /* the stack works as before */
+    CHECK(cui_is_disabled(ui));
+    cui_pop_disabled(ui);
+    CHECK(!cui_is_disabled(ui));
+    for (int i = 0; i < 40; i++) cui_push_disabled(ui, false);
+    cui_end_frame(ui);
+    /* a frame left with pushes past the stack does not carry them into the next one */
+    cui_begin_frame(ui, 0);
+    cui_push_disabled(ui, true);
+    CHECK(cui_is_disabled(ui));
+    cui_pop_disabled(ui);
+    CHECK(!cui_is_disabled(ui));
+    cui_end_frame(ui);
+    cui_destroy(ui);
+}
+
+/* The ID stack holds 64 entries. A push past them is dropped, and its pop must not pop the
+ * parent's entry: the ids after it would change. */
+static void test_id_stack_overflow(void) {
+    printf("id stack: an overflowing push and its pop keep the parent's ids\n");
+    cui_ctx *ui = new_ctx();
+    cui_begin_frame(ui, 0);
+    cui_id root = cui_make_id(ui, "x");
+    for (int i = 0; i < 63; i++) cui_push_id_int(ui, i);
+    cui_id parent = cui_make_id(ui, "x");
+    cui_push_id(ui, "last");                      /* the 64th fills the stack */
+    cui_id deepest = cui_make_id(ui, "x");
+    cui_push_id(ui, "dropped");
+    cui_push_id_int(ui, 7);
+    CHECK(cui_make_id(ui, "x") == deepest);       /* ids under a dropped push use the deepest seed */
+    cui_pop_id(ui);
+    cui_pop_id(ui);
+    CHECK(cui_make_id(ui, "x") == deepest);
+    cui_pop_id(ui);
+    CHECK(cui_make_id(ui, "x") == parent);
+    for (int i = 0; i < 63; i++) cui_pop_id(ui);
+    cui_pop_id(ui);                               /* one too many */
+    CHECK(cui_make_id(ui, "x") == root);
+    for (int i = 0; i < 70; i++) cui_push_id(ui, "left open");
+    cui_end_frame(ui);
+    /* a frame left with pushes past the stack does not carry them into the next one */
+    cui_begin_frame(ui, 0);
+    cui_push_id(ui, "a");
+    cui_pop_id(ui);
+    CHECK(cui_make_id(ui, "x") == root);
+    cui_end_frame(ui);
+    cui_destroy(ui);
 }
 
 /* Nav items: the group's highlight follows the selected item, and goes away
@@ -1678,6 +1823,40 @@ static void test_nested_textarea_mixed_wheel(void) {
     cui_destroy(ui);
 }
 
+static void build_code_in_page(cui_ctx *ui, void *user) {
+    cui_id *code = user;
+    cui_scroll(ui, .id = "page", .height = CUI_PX(200), .width = CUI_PX(320)) {
+        cui_code_block(ui, "sample", "int main(void) {\n    return printf(\"a line wider than the block, so it scrolls sideways\\n\");\n}\n", .lang = "c");
+        *code = cui_last_id(ui);
+        cui_box(ui, .height = CUI_PX(600)) {}
+    }
+}
+
+/* A trackpad's vertical swipe drifts a little sideways. Over a code block, which scrolls
+ * sideways, the swipe still scrolls the page; a swipe that is mostly sideways scrolls the
+ * code (issue #185). */
+static void test_code_block_wheel_drift(void) {
+    printf("code block: a vertical swipe with sideways drift scrolls the page\n");
+    cui_ctx *ui = new_ctx();
+    cui_id code = 0;
+    run(ui, build_code_in_page, &code, 2);
+    cui_rect before = rect_of(ui, code);
+    cui_input_mouse_move(ui, before.x + before.w / 2, before.y + before.h / 2);
+    run(ui, build_code_in_page, &code, 1);
+    cui_input_scroll(ui, 0.1f, -0.5f);
+    run(ui, build_code_in_page, &code, 2);
+    cui_rect after = rect_of(ui, code);
+    CHECK_NEAR(after.y, before.y - 22, 0.5);
+    CHECK_NEAR(after.x, before.x, 0.01);
+    uint32_t still = frame_hash(ui);
+    cui_input_mouse_move(ui, after.x + after.w / 2, after.y + after.h / 2);
+    cui_input_scroll(ui, -1, 0.1f);
+    run(ui, build_code_in_page, &code, 2);
+    CHECK_NEAR(rect_of(ui, code).y, after.y, 0.01);
+    CHECK(frame_hash(ui) != still);   /* the code moved sideways instead */
+    cui_destroy(ui);
+}
+
 /* rows of different heights in a 200 point list; row 9 is taller than the list */
 typedef struct { cui_id row[12], stray; int reveal; bool before; } reveal_ctx;
 static float reveal_row_h(int i) { return i == 9 ? 260.0f : 30.0f + (float)(i % 3) * 12.0f; }
@@ -2043,14 +2222,14 @@ static void build_dial_scope(cui_ctx *ui, void *user) {
     cui_column(ui, .pad = 25) {
         cui_push_disabled(ui, false);
         c->chosen = cui_speed_dial(ui, "scope dial", &action, 1, .placement = CUI_PLACE_BOTTOM_START);
-        /* A full false stack cannot record the extra false push. The first
-           pop must remove the true entry if the dial kept our first one. */
+        /* If the dial kept our first push, 31 more fill the stack, and a true
+           push past it keeps the scope around it: nothing is disabled. Had the
+           dial popped our push, the true push would fit and disable. */
         if (c->chosen == 0) {
-            cui_push_disabled(ui, true);
             for (int i = 0; i < 31; i++) cui_push_disabled(ui, false);
-            for (int i = 0; i < 30; i++) cui_pop_disabled(ui);
-            cui_pop_disabled(ui);
+            cui_push_disabled(ui, true);
             c->caller_scope_intact = !cui_is_disabled(ui);
+            for (int i = 0; i < 32; i++) cui_pop_disabled(ui);
         }
         cui_pop_disabled(ui);
     }
@@ -3438,6 +3617,40 @@ static void build_table_focus(cui_ctx *ui, void *user) {
 }
 
 /** The focused header and row each draw a ring at their own bounds. */
+typedef struct { bool plain; } plain_data_ctx;
+static void build_plain_data(cui_ctx *ui, void *user) {
+    plain_data_ctx *c = user;
+    static const cui_table_column cols[] = { { "Name" }, { "Size", CUI_PX(80), CUI_TEXT_RIGHT } };
+    cui_column(ui, .pad = 20, .gap = 20, .width = CUI_FILL, .height = CUI_FILL, .bg = PLAIN_BACKDROP) {
+        cui_table(ui, "files", cols, 2, .plain = c->plain) {
+            for (int i = 0; i < 3; i++) {
+                cui_table_row(ui, false);
+                cui_table_cell_text(ui, "notes.md");
+                cui_table_cell_text(ui, "2 KB");
+            }
+        }
+        cui_json_view(ui, "json", "{\"name\": \"cui\", \"tags\": [1, 2, 3], \"ok\": true}", .plain = c->plain);
+    }
+}
+
+/** `plain` leaves out the table's and the JSON viewer's own fill and border; the table's
+ * header band stays. */
+static void test_data_plain(void) {
+    printf("table, JSON viewer: plain leaves out the background\n");
+    for (int plain = 0; plain < 2; plain++) {
+        cui_ctx *ui = new_ctx();
+        cui_input_mouse_leave(ui);
+        plain_data_ctx c = { plain != 0 };
+        run(ui, build_plain_data, &c, 3);
+        cui_rect t = cui_get_rect(ui, cui_make_id(ui, "files")), j = cui_get_rect(ui, cui_make_id(ui, "json"));
+        CHECK(t.w > 700 && t.h > 150 && j.w > 700 && j.h > 60);
+        CHECK(backdrop_points(ui, t) == (plain ? 2 : 0));
+        CHECK(!shows_backdrop(ui, t.x + 4, t.y + 10));   /* the header band */
+        CHECK(backdrop_points(ui, j) == (plain ? 2 : 0));
+        cui_destroy(ui);
+    }
+}
+
 static void test_table_focus(void) {
     printf("table: visible keyboard focus on header and row\n");
     enum { width = 300, height = 124, stride = width * 4 };
@@ -3592,6 +3805,217 @@ static void test_table_reveal_row(void) {
     run(ui, build_table_reveal, &c, 120);
     CHECK(table_reveal_shown(table_reveal_cell(ui, 16), body));
     CHECK(!table_reveal_shown(table_reveal_cell(ui, 17), body));
+    cui_destroy(ui);
+}
+
+/* Three groups of rows under group header rows. Data rows are numbered across the groups
+ * as an app numbers them (0 to 9 in the first group, 10 to 19...); each first cell holds a
+ * box named after its row or group, after the group row's chevron. */
+typedef struct {
+    bool open[3];
+    int rows[3];                     /* rows in each group */
+    int reveal;
+    bool selectable, rtl, scrolls, disabled, cell_text;
+    int toggled[3];                  /* frames on which each group row returned true */
+    int row_clicked;                 /* the data row whose cui_table_row returned true, or -1 */
+} table_group_case;
+static void build_table_group(cui_ctx *ui, void *user) {
+    table_group_case *c = user;
+    const cui_table_column cols[] = { { "Target", CUI_PX(200), CUI_TEXT_START, false },
+                                      { "Open", CUI_FILL, CUI_TEXT_RIGHT, false } };
+    cui_column(ui, .pad = 10, .width = CUI_FILL, .direction = c->rtl ? CUI_DIRECTION_RTL : CUI_DIRECTION_INHERIT) {
+        cui_table(ui, "grp", cols, 2, .striped = true, .compact = true, .selectable = c->selectable,
+                  .height = c->scrolls ? CUI_PX(240) : (cui_size){ 0 }) {
+            int i = 0;
+            for (int g = 0; g < 3; g++) {
+                if (cui_table_group_row(ui, &c->open[g], .disabled = c->disabled && g == 1)) c->toggled[g]++;
+                if (c->cell_text) cui_table_cell_text(ui, "Ring");
+                else {
+                    cui_table_cell(ui);
+                    cui_push_id_int(ui, g);
+                    cui_box_begin(ui, &(cui_box){ .id = "group", .width = CUI_PX(40), .height = CUI_PX(20) });
+                    cui_box_end(ui);
+                    cui_pop_id(ui);
+                }
+                cui_table_cell_textf(ui, "%d", c->rows[g]);
+                for (int k = 0; k < c->rows[g]; k++, i++) {
+                    if (!c->open[g]) continue;
+                    if (cui_table_row(ui, false)) c->row_clicked = i;
+                    cui_table_cell(ui);
+                    cui_push_id_int(ui, i);
+                    cui_box_begin(ui, &(cui_box){ .id = "cell", .width = CUI_PX(40), .height = CUI_PX(20) });
+                    cui_box_end(ui);
+                    cui_pop_id(ui);
+                    cui_table_cell_text(ui, "2");
+                }
+            }
+            if (c->reveal >= 0) cui_table_reveal_row(ui, c->reveal);
+        }
+    }
+}
+static cui_rect table_group_box(cui_ctx *ui, const char *name, int i) {
+    cui_push_id(ui, "grp");
+    cui_push_id_int(ui, i);
+    cui_rect r = cui_get_rect(ui, cui_make_id(ui, name));
+    cui_pop_id(ui);
+    cui_pop_id(ui);
+    return r;
+}
+static unsigned char table_group_px[600 * 800 * 4];
+static const unsigned char *table_group_pixel(int x, int y) { return &table_group_px[(y * 800 + x) * 4]; }
+static bool table_group_inked(int x, int y) {   /* darker than the row's band around the chevron */
+    const unsigned char *p = table_group_pixel(x, y);
+    return p[0] < 200;
+}
+/* which way the chevron of group g points, from where its tip is: +1 right, -1 left, 0 down or unclear */
+static int table_group_chevron(cui_ctx *ui, int g, bool rtl) {
+    cui_sw_render(g_sw, cui_get_draw_data(ui), table_group_px, 800, 600, 800 * 4, CUI_SW_RGBA);
+    cui_rect b = table_group_box(ui, "group", g);
+    float cx = rtl ? b.x + b.w + 8 + 7 : b.x - 8 - 7, cy = b.y + b.h / 2;   /* the cell's gap, then half the 14 point chevron */
+    bool right = table_group_inked((int)(cx + 2), (int)cy), left = table_group_inked((int)(cx - 2), (int)cy);
+    return right && !left ? 1 : left && !right ? -1 : 0;
+}
+
+/** Group header rows: their own ids, no row numbers, stripes that start again, disclosure keys. */
+static void test_table_group_row(void) {
+    printf("table: group header rows\n");
+    /* numbering: cui_table_reveal_row(25) reaches the 26th data row, whatever groups come first */
+    cui_ctx *ui = new_ctx();
+    cui_input_mouse_leave(ui);
+    table_group_case c = { { true, true, true }, { 10, 10, 10 }, .reveal = -1, .scrolls = true };
+    run(ui, build_table_group, &c, 3);
+    CHECK(table_group_box(ui, "cell", 0).y < table_group_box(ui, "cell", 1).y);
+    CHECK(table_group_box(ui, "group", 1).y > table_group_box(ui, "cell", 9).y);
+    CHECK(table_group_box(ui, "group", 1).y < table_group_box(ui, "cell", 10).y);
+    cui_push_id(ui, "grp");
+    cui_rect body = cui_get_rect(ui, cui_make_id(ui, "#body"));
+    cui_pop_id(ui);
+    CHECK(!table_reveal_shown(table_group_box(ui, "cell", 25), body));
+    c.reveal = 25;
+    run(ui, build_table_group, &c, 1);
+    c.reveal = -1;
+    run(ui, build_table_group, &c, 2);
+    CHECK(table_reveal_shown(table_group_box(ui, "cell", 25), body));
+    CHECK(!table_reveal_shown(table_group_box(ui, "cell", 26), body));
+    CHECK(c.toggled[0] + c.toggled[1] + c.toggled[2] == 0);
+    cui_destroy(ui);
+
+    /* stripes: the first row of every group is the light one */
+    ui = new_ctx();
+    cui_input_mouse_leave(ui);
+    c = (table_group_case){ { true, true, true }, { 3, 2, 1 }, .reveal = -1 };
+    run(ui, build_table_group, &c, 3);
+    cui_sw_render(g_sw, cui_get_draw_data(ui), table_group_px, 800, 600, 800 * 4, CUI_SW_RGBA);
+    const unsigned char *p0 = table_group_pixel(100, (int)center(table_group_box(ui, "cell", 0)).y);
+    const unsigned char *p1 = table_group_pixel(100, (int)center(table_group_box(ui, "cell", 1)).y);
+    const unsigned char *p2 = table_group_pixel(100, (int)center(table_group_box(ui, "cell", 2)).y);
+    const unsigned char *p3 = table_group_pixel(100, (int)center(table_group_box(ui, "cell", 3)).y);
+    const unsigned char *p4 = table_group_pixel(100, (int)center(table_group_box(ui, "cell", 4)).y);
+    const unsigned char *p5 = table_group_pixel(100, (int)center(table_group_box(ui, "cell", 5)).y);
+    const unsigned char *pg = table_group_pixel(100, (int)center(table_group_box(ui, "group", 1)).y);
+    CHECK(p0[0] > p1[0]);                                       /* striped: the second row is darker */
+    CHECK(p0[0] == p2[0] && p0[0] == p3[0] && p0[0] == p5[0]);  /* each group starts light */
+    CHECK(p1[0] == p4[0]);
+    CHECK(pg[0] < p1[0]);                                       /* the group row's band is darker still */
+    cui_destroy(ui);
+
+    /* keys and clicks, in a table whose rows are not selectable: Tab reaches the group rows only */
+    ui = new_ctx();
+    cui_input_mouse_leave(ui);
+    c = (table_group_case){ { true, true, true }, { 2, 2, 2 }, .reveal = -1, .row_clicked = -1 };
+    run(ui, build_table_group, &c, 3);
+    key(ui, build_table_group, &c, CUI_KEY_TAB, 0);
+    cui_id first = cui_focused_id(ui);
+    CHECK(first != 0);
+    key(ui, build_table_group, &c, CUI_KEY_LEFT, 0);
+    CHECK(!c.open[0] && c.toggled[0] == 1);
+    key(ui, build_table_group, &c, CUI_KEY_LEFT, 0);              /* already closed */
+    CHECK(!c.open[0] && c.toggled[0] == 1);
+    key(ui, build_table_group, &c, CUI_KEY_RIGHT, 0);
+    CHECK(c.open[0] && c.toggled[0] == 2);
+    key(ui, build_table_group, &c, CUI_KEY_RIGHT, 0);             /* already open */
+    CHECK(c.open[0] && c.toggled[0] == 2);
+    key(ui, build_table_group, &c, CUI_KEY_ENTER, 0);
+    CHECK(!c.open[0] && c.toggled[0] == 3);
+    key(ui, build_table_group, &c, CUI_KEY_SPACE, 0);
+    CHECK(c.open[0] && c.toggled[0] == 4);
+    CHECK(cui_focused_id(ui) == first);
+    key(ui, build_table_group, &c, CUI_KEY_TAB, 0);               /* past the rows, to the next group */
+    CHECK(cui_focused_id(ui) != first && cui_focused_id(ui) != 0);
+    key(ui, build_table_group, &c, CUI_KEY_LEFT, 0);
+    CHECK(c.open[0] && !c.open[1] && c.toggled[1] == 1);
+    cui_vec2 g2 = center(table_group_box(ui, "group", 2));
+    click_at(ui, build_table_group, &c, g2.x + 200, g2.y);        /* anywhere on the row */
+    CHECK(!c.open[2] && c.toggled[2] == 1);
+    CHECK(c.row_clicked == -1);
+    cui_destroy(ui);
+
+    /* in a selectable table every row and group row takes focus, each with its own id */
+    ui = new_ctx();
+    cui_input_mouse_leave(ui);
+    c = (table_group_case){ { true, true, true }, { 2, 2, 2 }, .reveal = -1, .selectable = true, .row_clicked = -1 };
+    run(ui, build_table_group, &c, 3);
+    cui_id ids[9];
+    int nids = 0;
+    for (int k = 0; k < 9; k++) {
+        key(ui, build_table_group, &c, CUI_KEY_TAB, 0);
+        ids[nids++] = cui_focused_id(ui);
+    }
+    bool distinct = true;
+    for (int a = 0; a < nids; a++)
+        for (int b = a + 1; b < nids; b++) distinct = distinct && ids[a] != ids[b] && ids[a] != 0;
+    CHECK(distinct);
+    key(ui, build_table_group, &c, CUI_KEY_TAB, 0);               /* wraps to the first group row */
+    CHECK(cui_focused_id(ui) == ids[0]);
+    key(ui, build_table_group, &c, CUI_KEY_TAB, 0);               /* data row 0 */
+    key(ui, build_table_group, &c, CUI_KEY_ENTER, 0);
+    CHECK(c.row_clicked == 0 && c.open[0] && c.toggled[0] == 0);
+    cui_destroy(ui);
+
+    /* a disabled group row takes no focus and does not toggle */
+    ui = new_ctx();
+    cui_input_mouse_leave(ui);
+    c = (table_group_case){ { true, false, true }, { 2, 2, 2 }, .reveal = -1, .disabled = true };
+    run(ui, build_table_group, &c, 3);
+    cui_vec2 g1 = center(table_group_box(ui, "group", 1));
+    click_at(ui, build_table_group, &c, g1.x, g1.y);
+    CHECK(!c.open[1] && c.toggled[1] == 0);
+    key(ui, build_table_group, &c, CUI_KEY_TAB, 0);
+    first = cui_focused_id(ui);
+    key(ui, build_table_group, &c, CUI_KEY_TAB, 0);
+    key(ui, build_table_group, &c, CUI_KEY_TAB, 0);
+    CHECK(cui_focused_id(ui) == first);                           /* two group rows to visit, not three */
+    cui_destroy(ui);
+
+    /* the chevron points to the end of the line while closed, down while open, and mirrors right to left;
+     * right to left, Left opens and Right closes */
+    for (int rtl = 0; rtl < 2; rtl++) {
+        ui = new_ctx();
+        cui_input_mouse_leave(ui);
+        c = (table_group_case){ { true, false, true }, { 2, 2, 2 }, .reveal = -1, .rtl = rtl != 0 };
+        run(ui, build_table_group, &c, 3);
+        cui_rect gb0 = table_group_box(ui, "group", 0), cb0 = table_group_box(ui, "cell", 0);
+        CHECK(rtl ? gb0.x + 10 < cb0.x : gb0.x > cb0.x + 10);     /* the label sits after the chevron */
+        CHECK(table_group_chevron(ui, 1, rtl) == (rtl ? -1 : 1));
+        CHECK(table_group_chevron(ui, 0, rtl) == 0);
+        key(ui, build_table_group, &c, CUI_KEY_TAB, 0);
+        key(ui, build_table_group, &c, CUI_KEY_TAB, 0);           /* group 1 */
+        key(ui, build_table_group, &c, rtl ? CUI_KEY_RIGHT : CUI_KEY_LEFT, 0);   /* closed already */
+        CHECK(!c.open[1]);
+        key(ui, build_table_group, &c, rtl ? CUI_KEY_LEFT : CUI_KEY_RIGHT, 0);
+        CHECK(c.open[1] && c.toggled[1] == 1);
+        CHECK(table_group_chevron(ui, 1, rtl) == 0);
+        key(ui, build_table_group, &c, rtl ? CUI_KEY_RIGHT : CUI_KEY_LEFT, 0);
+        CHECK(!c.open[1] && c.toggled[1] == 2);
+        cui_destroy(ui);
+    }
+
+    /* cui_table_cell_text goes into the cell the chevron is in, and a group row with no cells is fine */
+    ui = new_ctx();
+    c = (table_group_case){ { false, false, false }, { 2, 2, 2 }, .reveal = -1, .cell_text = true };
+    run(ui, build_table_group, &c, 2);
+    cui_rect tb = cui_get_rect(ui, cui_make_id(ui, "grp"));
+    CHECK(tb.h > 38 + 3 * 36 && tb.h < 38 + 3 * 36 + 12);         /* the header and three group rows */
     cui_destroy(ui);
 }
 
@@ -4948,6 +5372,277 @@ static void test_focus_trap(void) {
     cui_destroy(ui);
 }
 
+typedef struct { bool open, hide_opener, focus_other_on_close, sheet; cui_id opener, other, done; } return_focus_ctx;
+static void build_return_focus(cui_ctx *ui, void *u) {
+    return_focus_ctx *t = u;
+    cui_column(ui, .pad = 20) {
+        if (!t->hide_opener) {
+            if (cui_button(ui, "Open")) t->open = true;
+            t->opener = cui_last_id(ui);
+        }
+        cui_button(ui, "Other");
+        t->other = cui_last_id(ui);
+    }
+    if (t->sheet) {
+        cui_sheet(ui, "Return sheet", &t->open) { cui_text(ui, "Side"); }
+        return;
+    }
+    cui_dialog(ui, "Return", &t->open) {
+        if (cui_button(ui, "Done")) {
+            t->open = false;
+            if (t->focus_other_on_close) cui_focus_id(ui, t->other);
+        }
+        t->done = cui_last_id(ui);
+    }
+}
+
+/* Tab to Open, press Enter, and let the dialog finish opening. */
+static void return_focus_open(cui_ctx *ui, return_focus_ctx *t) {
+    run(ui, build_return_focus, t, 2);
+    for (int i = 0; i < 4 && cui_focused_id(ui) != t->opener; i++) key(ui, build_return_focus, t, CUI_KEY_TAB, 0);
+    CHECK(cui_focus_visible(ui, t->opener));
+    key(ui, build_return_focus, t, CUI_KEY_ENTER, 0);
+    run(ui, build_return_focus, t, 20);
+    CHECK(t->open);
+}
+
+static void test_dialog_returns_focus(void) {
+    printf("overlays: closing a dialog returns the focus to the control that had it\n");
+    cui_ctx *ui = new_ctx();
+    return_focus_ctx t = { 0 };
+    /* Esc after Tab moved the focus into the dialog */
+    return_focus_open(ui, &t);
+    key(ui, build_return_focus, &t, CUI_KEY_TAB, 0);
+    CHECK(cui_focused_id(ui) != 0 && cui_focused_id(ui) != t.opener);
+    key(ui, build_return_focus, &t, CUI_KEY_ESCAPE, 0);
+    run(ui, build_return_focus, &t, 20);
+    CHECK(!t.open && cui_focus_visible(ui, t.opener));
+    /* Esc while the focus is still cleared from opening */
+    return_focus_open(ui, &t);
+    CHECK(cui_focused_id(ui) == 0);
+    key(ui, build_return_focus, &t, CUI_KEY_ESCAPE, 0);
+    run(ui, build_return_focus, &t, 20);
+    CHECK(!t.open && cui_focus_visible(ui, t.opener));
+    /* the focus the app moves on closing stays where the app put it */
+    t.focus_other_on_close = true;
+    return_focus_open(ui, &t);
+    for (int i = 0; i < 4 && cui_focused_id(ui) != t.done; i++) key(ui, build_return_focus, &t, CUI_KEY_TAB, 0);
+    CHECK(cui_focused_id(ui) == t.done);
+    key(ui, build_return_focus, &t, CUI_KEY_ENTER, 0);
+    run(ui, build_return_focus, &t, 20);
+    CHECK(!t.open && cui_focused_id(ui) == t.other);
+    cui_destroy(ui);
+
+    /* an opener that is gone when the dialog closes does not get the focus */
+    ui = new_ctx();
+    t = (return_focus_ctx){ 0 };
+    return_focus_open(ui, &t);
+    t.hide_opener = true;
+    key(ui, build_return_focus, &t, CUI_KEY_ESCAPE, 0);
+    run(ui, build_return_focus, &t, 20);
+    CHECK(!t.open && cui_focused_id(ui) != t.opener);
+    cui_destroy(ui);
+
+    /* a sheet is a modal too */
+    ui = new_ctx();
+    t = (return_focus_ctx){ .sheet = true };
+    return_focus_open(ui, &t);
+    key(ui, build_return_focus, &t, CUI_KEY_ESCAPE, 0);
+    run(ui, build_return_focus, &t, 40);
+    CHECK(!t.open && cui_focus_visible(ui, t.opener));
+    cui_destroy(ui);
+}
+
+/** A host that draws only while cui_needs_redraw asks shows the opener's ring once the dialog
+ * has closed. With reduced motion the dialog leaves at once and asks for no frame of its own. */
+static void test_dialog_return_focus_redraws(void) {
+    printf("overlays: the focus returned by a closing dialog is drawn without more input\n");
+    enum { width = 800, height = 600 };
+    cui_ctx *ui = new_ctx();
+    return_focus_ctx t = { 0 };
+    return_focus_open(ui, &t);
+    cui_input_key(ui, CUI_KEY_ESCAPE, true, 0);
+    cui_input_key(ui, CUI_KEY_ESCAPE, false, 0);
+    for (int i = 0; i < 30 && cui_needs_redraw(ui); i++) run(ui, build_return_focus, &t, 1);
+    CHECK(!t.open && cui_focus_visible(ui, t.opener) && !cui_needs_redraw(ui));
+    unsigned char *shown = malloc((size_t)width * height * 4), *next = malloc((size_t)width * height * 4);
+    if (shown && next) {
+        cui_sw_render(g_sw, cui_get_draw_data(ui), shown, width, height, width * 4, CUI_SW_RGBA);
+        run(ui, build_return_focus, &t, 1);
+        cui_sw_render(g_sw, cui_get_draw_data(ui), next, width, height, width * 4, CUI_SW_RGBA);
+        CHECK(memcmp(shown, next, (size_t)width * height * 4) == 0);   /* the ring was already on screen */
+    }
+    free(shown);
+    free(next);
+    cui_destroy(ui);
+}
+
+typedef struct { bool open, show_more; cui_id opener, discard; } dialog_popover_close_ctx;
+static void build_dialog_popover_close(cui_ctx *ui, void *u) {
+    dialog_popover_close_ctx *t = u;
+    cui_column(ui, .pad = 20) {
+        if (cui_button(ui, "Edit")) t->open = true;
+        t->opener = cui_last_id(ui);
+    }
+    cui_dialog(ui, "Edit item", &t->open, .no_close_button = true) {
+        if (cui_button(ui, "More") || t->show_more) cui_popover_open(ui, "more");
+        t->show_more = false;
+        cui_popover(ui, "more") {
+            if (cui_button(ui, "Discard")) { t->open = false; cui_popover_close(ui, "more"); }
+            t->discard = cui_last_id(ui);
+        }
+    }
+}
+
+static void test_dialog_popover_close_returns_focus(void) {
+    printf("overlays: a popover button that closes its dialog returns the focus to the opener\n");
+    cui_ctx *ui = new_ctx();
+    dialog_popover_close_ctx t = { 0 };
+    run(ui, build_dialog_popover_close, &t, 2);
+    for (int i = 0; i < 4 && cui_focused_id(ui) != t.opener; i++) key(ui, build_dialog_popover_close, &t, CUI_KEY_TAB, 0);
+    key(ui, build_dialog_popover_close, &t, CUI_KEY_ENTER, 0);
+    run(ui, build_dialog_popover_close, &t, 5);
+    t.show_more = true;
+    run(ui, build_dialog_popover_close, &t, 5);
+    for (int i = 0; i < 4 && cui_focused_id(ui) != t.discard; i++) key(ui, build_dialog_popover_close, &t, CUI_KEY_TAB, 0);
+    CHECK(t.open && t.discard && cui_focused_id(ui) == t.discard);
+    key(ui, build_dialog_popover_close, &t, CUI_KEY_ENTER, 0);
+    run(ui, build_dialog_popover_close, &t, 5);
+    CHECK(!t.open && cui_focus_visible(ui, t.opener));
+    cui_destroy(ui);
+}
+
+typedef struct { bool open, saving; cui_id opener, save; } dialog_removed_focus_ctx;
+static void build_dialog_removed_focus(cui_ctx *ui, void *u) {
+    dialog_removed_focus_ctx *t = u;
+    cui_column(ui, .pad = 20) {
+        if (cui_button(ui, "Rename")) t->open = true;
+        t->opener = cui_last_id(ui);
+    }
+    cui_dialog(ui, "Rename file", &t->open, .no_close_button = true) {
+        if (t->saving) cui_text(ui, "Saving...");
+        else {
+            if (cui_button(ui, "Save")) t->saving = true;
+            t->save = cui_last_id(ui);
+        }
+    }
+}
+
+static void test_dialog_removed_focus_returns(void) {
+    printf("overlays: a dialog whose focused control was removed returns the focus on closing\n");
+    cui_ctx *ui = new_ctx();
+    dialog_removed_focus_ctx t = { 0 };
+    run(ui, build_dialog_removed_focus, &t, 2);
+    for (int i = 0; i < 4 && cui_focused_id(ui) != t.opener; i++) key(ui, build_dialog_removed_focus, &t, CUI_KEY_TAB, 0);
+    key(ui, build_dialog_removed_focus, &t, CUI_KEY_ENTER, 0);
+    run(ui, build_dialog_removed_focus, &t, 5);
+    key(ui, build_dialog_removed_focus, &t, CUI_KEY_TAB, 0);
+    CHECK(t.open && cui_focused_id(ui) == t.save);
+    key(ui, build_dialog_removed_focus, &t, CUI_KEY_ENTER, 0);   /* Save goes, its focus stays */
+    run(ui, build_dialog_removed_focus, &t, 3);
+    CHECK(t.saving && cui_focused_id(ui) == t.save);
+    t.open = false;   /* the save finished */
+    run(ui, build_dialog_removed_focus, &t, 5);
+    CHECK(cui_focus_visible(ui, t.opener));
+    cui_destroy(ui);
+}
+
+typedef struct { bool first, second, second_built_first; int page_presses; cui_id page, next; cui_rect page_rect, next_rect; } dialog_handoff_ctx;
+static void build_dialog_handoff_second(cui_ctx *ui, dialog_handoff_ctx *t) {
+    cui_dialog(ui, "Second", &t->second) { cui_text(ui, "Step two"); }
+}
+static void build_dialog_handoff(cui_ctx *ui, void *u) {
+    dialog_handoff_ctx *t = u;
+    cui_column(ui, .pad = 20) {
+        if (cui_button(ui, "Start")) { t->first = true; t->page_presses++; }
+        t->page = cui_last_id(ui);
+        t->page_rect = cui_last_rect(ui);
+    }
+    if (t->second_built_first) build_dialog_handoff_second(ui, t);
+    cui_dialog(ui, "First", &t->first) {
+        if (cui_button(ui, "Next")) { t->first = false; t->second = true; }
+        t->next = cui_last_id(ui);
+        t->next_rect = cui_last_rect(ui);
+    }
+    if (!t->second_built_first) build_dialog_handoff_second(ui, t);
+}
+
+/* Presses the control with the keyboard (Tab until it has the focus, then Enter) or clicks it. */
+static void dialog_handoff_press(cui_ctx *ui, dialog_handoff_ctx *t, bool mouse, const cui_id *id, const cui_rect *r) {
+    if (mouse) {
+        cui_vec2 c = center(*r);
+        click_at(ui, build_dialog_handoff, t, c.x, c.y);
+    } else {
+        for (int i = 0; i < 4 && cui_focused_id(ui) != *id; i++) key(ui, build_dialog_handoff, t, CUI_KEY_TAB, 0);
+        CHECK(cui_focused_id(ui) == *id);
+        key(ui, build_dialog_handoff, t, CUI_KEY_ENTER, 0);
+    }
+    run(ui, build_dialog_handoff, t, 5);
+}
+
+static void test_dialog_handoff_keeps_focus(void) {
+    printf("overlays: a dialog that closes and opens the next one leaves no focus behind it\n");
+    for (int variant = 0; variant < 4; variant++) {
+        bool mouse = variant & 1;
+        cui_ctx *ui = new_ctx();
+        dialog_handoff_ctx t = { .second_built_first = (variant & 2) != 0 };
+        run(ui, build_dialog_handoff, &t, 2);
+        dialog_handoff_press(ui, &t, mouse, &t.page, &t.page_rect);
+        CHECK(t.first);
+        dialog_handoff_press(ui, &t, mouse, &t.next, &t.next_rect);
+        CHECK(!t.first && t.second);
+        /* the page's button is behind the second dialog: no focus, and Enter does not press it */
+        CHECK(cui_focused_id(ui) != t.page);
+        int presses = t.page_presses;
+        key(ui, build_dialog_handoff, &t, CUI_KEY_ENTER, 0);
+        run(ui, build_dialog_handoff, &t, 3);
+        CHECK(t.page_presses == presses && !t.first && t.second);
+        cui_destroy(ui);
+    }
+}
+
+typedef struct { bool outer, inner, inner_outside; cui_id page, more; } dialog_nested_ctx;
+static void build_dialog_nested_inner(cui_ctx *ui, dialog_nested_ctx *t) {
+    cui_dialog(ui, "Inner", &t->inner) { cui_text(ui, "Details"); }
+}
+static void build_dialog_nested(cui_ctx *ui, void *u) {
+    dialog_nested_ctx *t = u;
+    cui_column(ui, .pad = 20) {
+        if (cui_button(ui, "Settings")) t->outer = true;
+        t->page = cui_last_id(ui);
+    }
+    if (t->inner_outside) build_dialog_nested_inner(ui, t);   /* built before the dialog that opens it */
+    cui_dialog(ui, "Outer", &t->outer, .no_close_button = true) {
+        if (cui_button(ui, "More")) t->inner = true;
+        t->more = cui_last_id(ui);
+        if (!t->inner_outside) build_dialog_nested_inner(ui, t);
+    }
+}
+
+static void test_dialog_nested_returns_focus(void) {
+    printf("overlays: closing a dialog opened from a dialog returns the focus into the first\n");
+    for (int variant = 0; variant < 2; variant++) {
+        cui_ctx *ui = new_ctx();
+        dialog_nested_ctx t = { .inner_outside = variant == 1 };
+        run(ui, build_dialog_nested, &t, 2);
+        for (int i = 0; i < 4 && cui_focused_id(ui) != t.page; i++) key(ui, build_dialog_nested, &t, CUI_KEY_TAB, 0);
+        key(ui, build_dialog_nested, &t, CUI_KEY_ENTER, 0);
+        run(ui, build_dialog_nested, &t, 5);
+        key(ui, build_dialog_nested, &t, CUI_KEY_TAB, 0);
+        CHECK(t.outer && cui_focused_id(ui) == t.more);
+        key(ui, build_dialog_nested, &t, CUI_KEY_ENTER, 0);
+        run(ui, build_dialog_nested, &t, 5);
+        CHECK(t.inner);
+        key(ui, build_dialog_nested, &t, CUI_KEY_ESCAPE, 0);
+        run(ui, build_dialog_nested, &t, 5);
+        CHECK(!t.inner && t.outer && cui_focus_visible(ui, t.more));
+        key(ui, build_dialog_nested, &t, CUI_KEY_ESCAPE, 0);
+        run(ui, build_dialog_nested, &t, 5);
+        CHECK(!t.outer && cui_focus_visible(ui, t.page));
+        cui_destroy(ui);
+    }
+}
+
 typedef enum {
     POPUP_FOCUS_NONE, POPUP_FOCUS_DIALOG, POPUP_FOCUS_PARENT,
     POPUP_FOCUS_CHILD, POPUP_FOCUS_OUTSIDE
@@ -5002,6 +5697,145 @@ static void test_modal_popup_focus_trap(void) {
     t.close_parent = true;
     run(ui, build_popup_focus_trap, &t, 1);
     check_popup_focus(ui, &t, 0, POPUP_FOCUS_DIALOG);
+    cui_destroy(ui);
+}
+
+typedef enum { POPOVER_SELF_CLOSE, POPOVER_SELF_TOGGLE, POPOVER_SELF_FROM_CHILD } popover_self_mode;
+typedef struct {
+    popover_self_mode mode;
+    bool open_inside;          /* cui_popover_is_open(ui, "filters") inside its own block */
+    bool more_open;            /* cui_popover_is_open(ui, "more") where "more" begins */
+    int applied;
+    cui_rect filters, more, apply;
+} popover_self_ctx;
+
+/** The popover example of docs/components.md: Apply closes "filters" by name from inside its
+ * block, or from inside a child popover. */
+static void build_popover_self(cui_ctx *ui, void *u) {
+    popover_self_ctx *t = u;
+    cui_column(ui, .pad = 20) {
+        if (cui_button(ui, "Filters")) cui_popover_toggle(ui, "filters");
+        t->filters = cui_last_rect(ui);
+        cui_popover(ui, "filters", .width = 240) {
+            t->open_inside = cui_popover_is_open(ui, "filters");
+            bool apply = false;
+            if (t->mode == POPOVER_SELF_FROM_CHILD) {
+                if (cui_button(ui, "More")) cui_popover_toggle(ui, "more");
+                t->more = cui_last_rect(ui);
+                t->more_open = cui_popover_is_open(ui, "more");
+                cui_popover(ui, "more") {
+                    apply = cui_button(ui, "Apply");
+                    t->apply = cui_last_rect(ui);
+                    if (apply) cui_popover_close(ui, "filters");   /* inside the child's scope */
+                }
+            } else {
+                apply = cui_button(ui, "Apply");
+                t->apply = cui_last_rect(ui);
+                if (apply && t->mode == POPOVER_SELF_TOGGLE) cui_popover_toggle(ui, "filters");
+                else if (apply) cui_popover_close(ui, "filters");
+            }
+            if (apply) t->applied++;
+        }
+    }
+}
+
+/** Paints the last frame. The caller frees the pixels. */
+static unsigned char *paint_popover_self(cui_ctx *ui) {
+    unsigned char *pixels = malloc((size_t)800 * 600 * 4);
+    if (pixels) cui_sw_render(g_sw, cui_get_draw_data(ui), pixels, 800, 600, 800 * 4, CUI_SW_RGBA);
+    return pixels;
+}
+
+/** Clicks the center of r, then lets a popover that opens settle at its place. */
+static void click_popover_self(cui_ctx *ui, popover_self_ctx *t, cui_rect r) {
+    cui_vec2 c = center(r);
+    click_at(ui, build_popover_self, t, c.x, c.y);
+    run(ui, build_popover_self, t, 10);
+}
+
+/** Opens "filters", clicks Apply, and checks that the window looks as before the popover opened. */
+static void check_popover_self(popover_self_mode mode, const char *what) {
+    printf("  %s\n", what);
+    cui_ctx *ui = new_ctx();
+    popover_self_ctx t = { .mode = mode };
+    run(ui, build_popover_self, &t, 2);
+    unsigned char *closed = paint_popover_self(ui);
+    click_popover_self(ui, &t, t.filters);
+    CHECK(cui_popover_is_open(ui, "filters") && t.open_inside);
+    if (mode == POPOVER_SELF_FROM_CHILD) {
+        click_popover_self(ui, &t, t.more);
+        CHECK(cui_popover_is_open(ui, "filters") && t.more_open);
+    }
+    click_popover_self(ui, &t, t.apply);
+    CHECK(t.applied == 1);
+    CHECK(!cui_popover_is_open(ui, "filters"));
+    cui_input_mouse_move(ui, 0, 0);
+    run(ui, build_popover_self, &t, 30);
+    unsigned char *after = paint_popover_self(ui);
+    CHECK(closed && after && memcmp(closed, after, (size_t)800 * 600 * 4) == 0);
+    free(closed);
+    free(after);
+    cui_destroy(ui);
+}
+
+/** The popover functions reach a popover by its id from inside its block. */
+static void test_popover_closes_itself(void) {
+    printf("overlays: a popover's name reaches it from inside its block\n");
+    check_popover_self(POPOVER_SELF_CLOSE, "cui_popover_close inside the block");
+    check_popover_self(POPOVER_SELF_TOGGLE, "cui_popover_toggle inside the block");
+    check_popover_self(POPOVER_SELF_FROM_CHILD, "cui_popover_close inside a child popover");
+}
+
+typedef struct {
+    bool child_built;
+    bool open_in_block;        /* cui_popover_is_open(ui, "filters") in the outer block */
+    cui_rect filters, parent_button, open_child;
+} popover_twin_ctx;
+
+/** A popover "filters" whose block declares a child popover that is also named "filters". */
+static void build_popover_twin(cui_ctx *ui, void *u) {
+    popover_twin_ctx *t = u;
+    cui_column(ui, .pad = 20) {
+        if (cui_button(ui, "Filters")) cui_popover_toggle(ui, "filters");
+        t->filters = cui_last_rect(ui);
+        cui_popover(ui, "filters", .width = 240) {
+            cui_button(ui, "Parent");
+            t->parent_button = cui_last_rect(ui);
+            t->open_in_block = cui_popover_is_open(ui, "filters");
+            if (cui_button(ui, "Open child")) cui_popover_open(ui, "filters");
+            t->open_child = cui_last_rect(ui);
+            cui_popover(ui, "filters") {
+                t->child_built = true;
+                cui_label(ui, "Child");
+            }
+        }
+    }
+}
+
+/** cui_popover_open inside a block opens a new child of the same name, not the popover around it.
+ * Once the child exists, the name in the block refers to the child, also while it is closed. */
+static void test_popover_opens_same_named_child(void) {
+    printf("overlays: cui_popover_open inside a block opens a same-named child\n");
+    cui_ctx *ui = new_ctx();
+    popover_twin_ctx t = { 0 };
+    run(ui, build_popover_twin, &t, 2);
+    cui_vec2 c = center(t.filters);
+    click_at(ui, build_popover_twin, &t, c.x, c.y);
+    run(ui, build_popover_twin, &t, 10);
+    CHECK(cui_popover_is_open(ui, "filters") && !t.child_built);
+    c = center(t.open_child);
+    click_at(ui, build_popover_twin, &t, c.x, c.y);
+    run(ui, build_popover_twin, &t, 10);
+    CHECK(cui_popover_is_open(ui, "filters"));
+    CHECK(t.child_built && t.open_in_block);
+
+    /* once the child exists, the name in the block means the child, also after it closes */
+    c = center(t.parent_button);
+    click_at(ui, build_popover_twin, &t, c.x, c.y);
+    t.child_built = false;
+    run(ui, build_popover_twin, &t, 10);
+    CHECK(cui_popover_is_open(ui, "filters") && !t.child_built);
+    CHECK(!t.open_in_block);
     cui_destroy(ui);
 }
 
@@ -7170,6 +8004,35 @@ static void test_gantt_state(void) {
     CHECK(auto_active[2] > auto_active[0]);                                 /* the first series color, blue */
 }
 
+typedef struct { bool plain; cui_cal_event ev[1]; cui_gantt_task tasks[2]; } plain_plan_ctx;
+static void build_plain_plan(cui_ctx *ui, void *user) {
+    plain_plan_ctx *p = user;
+    cui_date week = { 2024, 3, 4 };   /* a week in the past: no today circle or time line */
+    cui_column(ui, .pad = 20, .gap = 20, .width = CUI_FILL, .height = CUI_FILL, .bg = PLAIN_BACKDROP) {
+        cui_week_calendar(ui, "week", week, p->ev, 1, .start_hour = 8, .end_hour = 14, .hour_height = 30, .height = CUI_PX(180), .plain = p->plain);
+        cui_gantt(ui, "plan", p->tasks, 2, week, 20, .day_width = 30, .plain = p->plain);
+    }
+}
+
+/** `plain` leaves out the week calendar's and the gantt chart's own fill and border; the
+ * gantt's header bands stay. */
+static void test_planning_plain(void) {
+    printf("week calendar, gantt: plain leaves out the background\n");
+    for (int plain = 0; plain < 2; plain++) {
+        cui_ctx *ui = new_ctx();
+        cui_input_mouse_leave(ui);
+        plain_plan_ctx p = { plain != 0, { { "Review", NULL, 2, 9, 10, CUI_TONE_VIOLET } },
+                             { { "Research", NULL, 0, 5, 1.0f, 0, -1, false }, { "Build", NULL, 6, 12, 0.4f, 0, 0, false } } };
+        run(ui, build_plain_plan, &p, 3);
+        cui_rect w = cui_get_rect(ui, cui_make_id(ui, "week")), g = cui_get_rect(ui, cui_make_id(ui, "plan"));
+        CHECK(w.w > 700 && w.h > 200 && g.w > 700 && g.h > 100);
+        CHECK(backdrop_points(ui, w) == (plain ? 2 : 0));
+        CHECK(backdrop_points(ui, g) == (plain ? 2 : 0));
+        CHECK(!shows_backdrop(ui, g.x + 4, g.y + 10));   /* the task list's header band */
+        cui_destroy(ui);
+    }
+}
+
 /* draw data and renderer ------------------------------------------------ */
 
 static void build_rect(cui_ctx *ui, void *u) {
@@ -7323,6 +8186,129 @@ static void test_number_roll(void) {
     run(ui, build_roll, &r, 2);
     CHECK(!cui_needs_redraw(ui));
     cui_destroy(ui);
+}
+
+/* tooltips at the 255-byte limit ------------------------------------------ */
+
+/* A 344-byte TrueType font with one square glyph, for U+FFFD. The bundled fonts have no
+ * glyph for it, so the bytes of a cut character draw nothing with them alone. */
+static const unsigned char replacement_glyph_font[] = {
+    0x00, 0x01, 0x00, 0x00, 0x00, 0x07, 0x00, 0x40, 0x00, 0x02, 0x00, 0x30, 0x63, 0x6d, 0x61, 0x70,
+    0x00, 0x0d, 0x00, 0x50, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x34, 0x67, 0x6c, 0x79, 0x66,
+    0x5b, 0xd1, 0x56, 0xce, 0x00, 0x00, 0x01, 0x3c, 0x00, 0x00, 0x00, 0x1a, 0x68, 0x65, 0x61, 0x64,
+    0x30, 0x41, 0x63, 0x5b, 0x00, 0x00, 0x00, 0x7c, 0x00, 0x00, 0x00, 0x36, 0x68, 0x68, 0x65, 0x61,
+    0x05, 0xde, 0x02, 0x5a, 0x00, 0x00, 0x00, 0xb4, 0x00, 0x00, 0x00, 0x24, 0x68, 0x6d, 0x74, 0x78,
+    0x03, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf8, 0x00, 0x00, 0x00, 0x06, 0x6c, 0x6f, 0x63, 0x61,
+    0x00, 0x0d, 0x00, 0x00, 0x00, 0x00, 0x01, 0x34, 0x00, 0x00, 0x00, 0x06, 0x6d, 0x61, 0x78, 0x70,
+    0x00, 0x04, 0x00, 0x06, 0x00, 0x00, 0x00, 0xd8, 0x00, 0x00, 0x00, 0x20, 0x00, 0x01, 0x00, 0x00,
+    0x00, 0x01, 0x00, 0x00, 0xa9, 0x63, 0x3c, 0x70, 0x5f, 0x0f, 0x3c, 0xf5, 0x00, 0x03, 0x03, 0xe8,
+    0x00, 0x00, 0x00, 0x00, 0xe7, 0x37, 0x8f, 0xda, 0x00, 0x00, 0x00, 0x00, 0xe7, 0x37, 0x8f, 0xe5,
+    0x00, 0x64, 0x00, 0x00, 0x02, 0x58, 0x02, 0xbc, 0x00, 0x00, 0x00, 0x03, 0x00, 0x02, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x03, 0x20, 0xff, 0x38, 0x00, 0x00, 0x02, 0xbc,
+    0x00, 0x64, 0x00, 0x64, 0x02, 0x58, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x02, 0x00, 0x04,
+    0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xbc, 0x00, 0x00, 0x00, 0x64, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x14, 0x00, 0x03, 0x00, 0x01,
+    0x00, 0x00, 0x00, 0x14, 0x00, 0x04, 0x00, 0x20, 0x00, 0x00, 0x00, 0x04, 0x00, 0x04, 0x00, 0x01,
+    0x00, 0x00, 0xff, 0xfd, 0xff, 0xff, 0x00, 0x00, 0xff, 0xfd, 0xff, 0xff, 0x00, 0x04, 0x00, 0x01,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0d, 0x00, 0x00, 0x00, 0x01, 0x00, 0x64,
+    0x00, 0x00, 0x02, 0x58, 0x02, 0xbc, 0x00, 0x03, 0x00, 0x00, 0x33, 0x11, 0x21, 0x11, 0x64, 0x01,
+    0xf4, 0x02, 0xbc, 0xfd, 0x44, 0x00, 0x00, 0x00,
+};
+
+typedef struct { const char *text; bool label; cui_rect anchor; } tip_limit_ctx;
+/** A button with the text as its tooltip, or a truncated label with the text, and its rect. */
+static void build_tip_limit(cui_ctx *ui, void *u) {
+    tip_limit_ctx *t = u;
+    cui_column(ui, .pad = 20) {
+        if (t->label) {
+            cui_card_begin(ui, &(cui_card_opts){ .id = "row", .pad = 8, .width = CUI_PX(140) });
+            cui_text(ui, t->text, .nowrap = true, .width = CUI_FILL);
+            cui_card_end(ui);
+            t->anchor = cui_last_rect(ui);
+        } else {
+            cui_button(ui, "Anchor");
+            cui_tooltip(ui, t->text);
+            t->anchor = cui_last_rect(ui);
+        }
+    }
+}
+
+/** Hovers the anchor until its tooltip shows, with the replacement glyph as a fallback, and
+ * returns the frame's pixels. The caller frees them. */
+static unsigned char *paint_tip_limit(const char *text, bool label) {
+    enum { width = 800, height = 600, stride = width * 4 };
+    cui_ctx *ui = new_ctx();
+    cui_font replacement = cui_font_load_memory(ui, replacement_glyph_font, sizeof replacement_glyph_font, false);
+    CHECK(replacement >= 0);
+    if (replacement >= 0) cui_font_add_fallback(ui, CUI_FONT_MEDIUM, replacement);
+    tip_limit_ctx t = { text, label, { 0 } };
+    run(ui, build_tip_limit, &t, 2);
+    cui_vec2 c = center(t.anchor);
+    cui_input_mouse_move(ui, c.x, c.y);
+    run(ui, build_tip_limit, &t, 70);
+    unsigned char *pixels = malloc((size_t)height * stride);
+    if (pixels) cui_sw_render(g_sw, cui_get_draw_data(ui), pixels, width, height, stride, CUI_SW_RGBA);
+    else printf("  paint_tip_limit: out of memory\n");
+    cui_destroy(ui);
+    return pixels;
+}
+
+/** Whether two texts paint the same frame as tooltips: a cut character must paint nothing. */
+static bool same_tip_pixels(const char *a, const char *b, bool label) {
+    unsigned char *pa = paint_tip_limit(a, label), *pb = paint_tip_limit(b, label);
+    bool same = pa && pb && memcmp(pa, pb, (size_t)800 * 600 * 4) == 0;
+    free(pa);
+    free(pb);
+    return same;
+}
+
+/** Each case is ASCII up to `ascii` bytes, then one character that crosses the 255-byte limit. */
+static void check_tip_cuts(bool label) {
+    static const struct { int ascii; const char *ch; } cuts[] = {
+        { 254, "\xc3\xa9" },                                                  /* U+00E9, 2 bytes */
+        { 253, "\xe2\x82\xac" }, { 254, "\xe2\x82\xac" },                     /* U+20AC, 3 bytes */
+        { 252, "\xf0\x9f\x98\x80" }, { 253, "\xf0\x9f\x98\x80" }, { 254, "\xf0\x9f\x98\x80" },   /* U+1F600, 4 bytes */
+    };
+    for (size_t i = 0; i < sizeof cuts / sizeof *cuts; i++) {
+        char whole[300], ascii[300];
+        memset(whole, 'a', (size_t)cuts[i].ascii);
+        snprintf(whole + cuts[i].ascii, sizeof whole - (size_t)cuts[i].ascii, "%s", cuts[i].ch);
+        memcpy(ascii, whole, (size_t)cuts[i].ascii);
+        ascii[cuts[i].ascii] = 0;
+        bool same = same_tip_pixels(whole, ascii, label);
+        CHECK(same);
+        if (!same) printf("  %d ASCII bytes and a %d-byte character\n", cuts[i].ascii, (int)strlen(cuts[i].ch));
+    }
+}
+
+/** A tooltip over 255 bytes ends before the character that does not fit whole. */
+static void test_tooltip_utf8_limit(void) {
+    printf("tooltip: the 255-byte limit ends at a whole character\n");
+    /* the fallback font paints U+FFFD, so a cut character would show */
+    CHECK(!same_tip_pixels("Tip \xef\xbf\xbd", "Tip ", false));
+    /* a character that ends at byte 255 still shows */
+    char fits[300], short_tip[300];
+    memset(fits, 'a', 253);
+    snprintf(fits + 253, sizeof fits - 253, "%s", "\xc3\xa9");
+    memcpy(short_tip, fits, 253);
+    short_tip[253] = 0;
+    CHECK(!same_tip_pixels(fits, short_tip, false));
+    check_tip_cuts(false);
+}
+
+/** The whole-text tooltip of a truncated label ends at a whole character too. */
+static void test_label_tooltip_utf8_limit(void) {
+    printf("text: a truncated label's tooltip ends at a whole character\n");
+    /* the label's tooltip shows, and the fallback font paints U+FFFD in it */
+    char marked[48], plain[48];
+    memset(plain, 'a', 40);
+    plain[40] = 0;
+    memcpy(marked, plain, 40);
+    memcpy(marked + 40, "\xef\xbf\xbd", 4);   /* U+FFFD and the terminator */
+    CHECK(!same_tip_pixels(marked, plain, true));
+    check_tip_cuts(true);
 }
 
 /** Drive the hover with explicit frame intervals so the wake can be tested. */
@@ -7762,6 +8748,33 @@ static void test_node_editor_marquee_edge(void) {
     cui_input_key(ui, CUI_KEY_NONE, false, 0);
     CHECK(!a.sel_a && a.sel_c);
     cui_destroy(ui);
+}
+
+typedef struct { bool plain; cui_node_view view; } plain_editor_ctx;
+static void build_plain_editor(cui_ctx *ui, void *user) {
+    plain_editor_ctx *c = user;
+    cui_column(ui, .pad = 20, .width = CUI_FILL, .height = CUI_FILL, .bg = PLAIN_BACKDROP) {
+        if (cui_node_editor_begin(ui, "canvas", &c->view, .height = CUI_PX(300), .no_grid = true, .plain = c->plain)) cui_node_editor_end(ui);
+    }
+}
+
+/** `plain` leaves out the canvas's fill and border but keeps its keyboard focus ring. */
+static void test_node_editor_plain(void) {
+    printf("node editor: plain leaves out the background and keeps the focus ring\n");
+    for (int plain = 0; plain < 2; plain++) {
+        cui_ctx *ui = new_ctx();
+        plain_editor_ctx c;
+        memset(&c, 0, sizeof c);
+        c.plain = plain != 0;
+        run(ui, build_plain_editor, &c, 3);
+        cui_rect r = cui_get_rect(ui, cui_make_id(ui, "canvas"));
+        CHECK(r.w > 700 && r.h == 300);
+        CHECK(backdrop_points(ui, r) == (plain ? 2 : 0));
+        cui_input_key(ui, CUI_KEY_TAB, true, 0); cui_input_key(ui, CUI_KEY_TAB, false, 0);
+        run(ui, build_plain_editor, &c, 2);
+        CHECK(!shows_backdrop(ui, r.x + 2, r.y + r.h / 2));   /* the ring, 1 in from the edge and 2 wide */
+        cui_destroy(ui);
+    }
 }
 
 static void test_node_editor(void) {
@@ -15885,6 +16898,27 @@ static void test_disabled_candlestick_wheel(void) {
     cui_destroy(ui);
 }
 
+/** A keyboard-focused chart keeps its candles and adds the focus ring. */
+static void test_candlestick_focus_ring(void) {
+    printf("candlestick: the focus ring does not replace the chart\n");
+    cui_ctx *ui = new_ctx();
+    candle_wheel_case c = {0};
+    cui_set_viewport(ui, 480, 240, 1);
+    cui_set_reduced_motion(ui, true);
+    for (int i = 0; i < 80; i++) {
+        float value = 100 + (float)(i % 17);
+        c.candles[i] = (cui_candle){ value, value + 3, value - 2, value + 1, 0 };
+    }
+    cui_input_mouse_leave(ui);
+    run(ui, build_candle_wheel, &c, 4);
+    int unfocused = cui_get_draw_data(ui)->vertex_count;
+    CHECK(unfocused > 100);
+    key(ui, build_candle_wheel, &c, CUI_KEY_TAB, 0);
+    run(ui, build_candle_wheel, &c, 2);
+    CHECK(cui_get_draw_data(ui)->vertex_count > unfocused);   /* the candles, plus the ring */
+    cui_destroy(ui);
+}
+
 static void test_candles(void) {
     cui_ctx *ui = new_ctx();
     enum { N = 100000 };
@@ -17519,6 +18553,317 @@ static void test_punctuation_keys(void) {
     cui_destroy(ui);
 }
 
+typedef struct {
+    bool global_press;
+    int inherit_clicks;
+    int press_scope_clicks;
+    int release_scope_clicks;
+    int toggle_events;
+    float scrub_val;
+    int menu_picks;
+    bool menu_open_seen;
+    bool dialog_open;
+    cui_id id_inherit, id_press, id_release, id_toggle, id_scrub, id_menu, id_dialog_panel;
+} click_on_press_ctx;
+
+static void build_click_on_press(cui_ctx *ui, void *u) {
+    click_on_press_ctx *c = u;
+    cui_set_click_on_press(ui, c->global_press);
+    cui_column(ui, .pad = 16, .gap = 8, .width = CUI_FILL) {
+        if (cui_button(ui, "Inherit")) c->inherit_clicks++;
+        c->id_inherit = cui_last_id(ui);
+
+        cui_click_on_press_scope(ui, true) {
+            if (cui_button(ui, "Force Press")) c->press_scope_clicks++;
+            c->id_press = cui_last_id(ui);
+        }
+
+        cui_click_on_press_scope(ui, false) {
+            if (cui_button(ui, "Force Release")) c->release_scope_clicks++;
+            c->id_release = cui_last_id(ui);
+        }
+
+        if (cui_switch(ui, "Global Press", &c->global_press)) {
+            c->toggle_events++;
+            cui_set_click_on_press(ui, c->global_press);
+        }
+        c->id_toggle = cui_last_id(ui);
+
+        cui_scrub(ui, "Scrub", &c->scrub_val, 0, 100, .step = 1);
+        c->id_scrub = cui_last_id(ui);
+
+        c->menu_open_seen = false;
+        cui_menu(ui, "Actions") {
+            c->menu_open_seen = true;
+            if (cui_menu_item(ui, "Run")) c->menu_picks++;
+        }
+        c->id_menu = cui_make_id(ui, "Actions");
+    }
+    cui_dialog(ui, "Modal", &c->dialog_open, .resizable = true) {
+        cui_text(ui, "Dialog body");
+    }
+    c->id_dialog_panel = (cui_make_id(ui, "Modal") ^ 0xD1A106u) ^ 0x9A4Eu;
+}
+
+static void test_click_on_press_scope_overflow(void) {
+    printf("interaction: overflowing click-on-press scopes keep the parent mode\n");
+    cui_ctx *ui = new_ctx();
+    for (int mode = 0; mode < 2; mode++) {
+        bool base = mode != 0;
+        cui_set_click_on_press(ui, base);
+        cui_begin_frame(ui, 0);
+        for (int i = 0; i < 31; i++) cui_push_click_on_press(ui, base);
+        cui_push_click_on_press(ui, !base);
+        CHECK(cui_is_click_on_press(ui) == !base);
+        cui_push_click_on_press(ui, base);
+        cui_push_click_on_press(ui, base);
+        CHECK(cui_is_click_on_press(ui) == !base);
+        cui_pop_click_on_press(ui);
+        CHECK(cui_is_click_on_press(ui) == !base);
+        cui_pop_click_on_press(ui);
+        CHECK(cui_is_click_on_press(ui) == !base);
+        cui_pop_click_on_press(ui);
+        CHECK(cui_is_click_on_press(ui) == base);
+        /* After unwinding the overflow, a new scope must work normally. */
+        cui_push_click_on_press(ui, !base);
+        CHECK(cui_is_click_on_press(ui) == !base);
+        cui_pop_click_on_press(ui);
+        for (int i = 0; i < 32; i++) cui_pop_click_on_press(ui);
+        CHECK(cui_is_click_on_press(ui) == base);
+        for (int i = 0; i < 40; i++) cui_push_click_on_press(ui, !base);
+        cui_end_frame(ui);
+        /* An unfinished overflow cannot consume the next frame's pops. */
+        cui_begin_frame(ui, 0);
+        CHECK(cui_is_click_on_press(ui) == base);
+        cui_push_click_on_press(ui, !base);
+        cui_pop_click_on_press(ui);
+        CHECK(cui_is_click_on_press(ui) == base);
+        cui_end_frame(ui);
+    }
+    cui_destroy(ui);
+}
+
+static void test_click_on_press(void) {
+    printf("interaction: click-on-press global, scope, drag and overlay edge cases\n");
+    cui_ctx *ui = new_ctx();
+    click_on_press_ctx c = { .scrub_val = 50.0f };
+    CHECK(!cui_is_click_on_press(ui));
+    run(ui, build_click_on_press, &c, 2);
+
+    /* Nested scope sanity */
+    cui_begin_frame(ui, 1.0f / 60.0f);
+    cui_set_click_on_press(ui, false);
+    CHECK(!cui_is_click_on_press(ui));
+    cui_click_on_press_scope(ui, true) {
+        CHECK(cui_is_click_on_press(ui));
+        cui_click_on_press_scope(ui, false) {
+            CHECK(!cui_is_click_on_press(ui));
+            cui_click_on_press_scope(ui, true) {
+                CHECK(cui_is_click_on_press(ui));
+            }
+            CHECK(!cui_is_click_on_press(ui));
+        }
+        CHECK(cui_is_click_on_press(ui));
+    }
+    CHECK(!cui_is_click_on_press(ui));
+    cui_end_frame(ui);
+
+    /* Global = false: Inherit waits for release, Force Press fires on press */
+    cui_vec2 p_inh = center(rect_of(ui, c.id_inherit));
+    cui_input_mouse_move(ui, p_inh.x, p_inh.y);
+    run(ui, build_click_on_press, &c, 1);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+    run(ui, build_click_on_press, &c, 1);
+    CHECK(c.inherit_clicks == 0);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+    run(ui, build_click_on_press, &c, 1);
+    CHECK(c.inherit_clicks == 1);
+
+    cui_vec2 p_pre = center(rect_of(ui, c.id_press));
+    cui_input_mouse_move(ui, p_pre.x, p_pre.y);
+    run(ui, build_click_on_press, &c, 1);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+    run(ui, build_click_on_press, &c, 1);
+    CHECK(c.press_scope_clicks == 1);
+    /* Releasing inside must not double-fire */
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+    run(ui, build_click_on_press, &c, 1);
+    CHECK(c.press_scope_clicks == 1);
+
+    /* Global = true: Inherit fires on press, Force Release waits for release */
+    c.global_press = true;
+    run(ui, build_click_on_press, &c, 1);
+    cui_input_mouse_move(ui, p_inh.x, p_inh.y);
+    run(ui, build_click_on_press, &c, 1);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+    run(ui, build_click_on_press, &c, 1);
+    CHECK(c.inherit_clicks == 2);
+    /* Dragging off and releasing outside must not fire again */
+    cui_input_mouse_move(ui, 750, 550);
+    run(ui, build_click_on_press, &c, 1);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+    run(ui, build_click_on_press, &c, 1);
+    CHECK(c.inherit_clicks == 2);
+    /* Same-frame press + release fires exactly once */
+    cui_input_mouse_move(ui, p_inh.x, p_inh.y);
+    run(ui, build_click_on_press, &c, 1);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+    run(ui, build_click_on_press, &c, 1);
+    CHECK(c.inherit_clicks == 3);
+
+    cui_vec2 p_rel = center(rect_of(ui, c.id_release));
+    cui_input_mouse_move(ui, p_rel.x, p_rel.y);
+    run(ui, build_click_on_press, &c, 1);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+    run(ui, build_click_on_press, &c, 1);
+    CHECK(c.release_scope_clicks == 0);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+    run(ui, build_click_on_press, &c, 1);
+    CHECK(c.release_scope_clicks == 1);
+
+    /* Self-toggling switch: turning global_press OFF on press must NOT re-trigger on release */
+    cui_vec2 p_tog = center(rect_of(ui, c.id_toggle));
+    cui_input_mouse_move(ui, p_tog.x, p_tog.y);
+    run(ui, build_click_on_press, &c, 1);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+    run(ui, build_click_on_press, &c, 1);
+    CHECK(!c.global_press);
+    CHECK(c.toggle_events == 1);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+    run(ui, build_click_on_press, &c, 1);
+    CHECK(!c.global_press);
+    CHECK(c.toggle_events == 1);
+
+    /* CUI_IF_DRAG protection: cui_scrub still drags when global_press is true */
+    c.global_press = true;
+    run(ui, build_click_on_press, &c, 1);
+    cui_vec2 p_scr = center(rect_of(ui, c.id_scrub));
+    cui_input_mouse_move(ui, p_scr.x, p_scr.y);
+    run(ui, build_click_on_press, &c, 1);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+    run(ui, build_click_on_press, &c, 1);
+    CHECK(!cui_wants_keyboard(ui));
+    cui_input_mouse_move(ui, p_scr.x + 15.0f, p_scr.y);
+    run(ui, build_click_on_press, &c, 1);
+    CHECK(c.scrub_val > 50.0f);
+    CHECK(!cui_wants_keyboard(ui));
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+    run(ui, build_click_on_press, &c, 1);
+    CHECK(!cui_wants_keyboard(ui));
+    /* Stationary click on scrub enters edit mode on release */
+    cui_input_mouse_move(ui, p_scr.x, p_scr.y);
+    run(ui, build_click_on_press, &c, 1);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+    run(ui, build_click_on_press, &c, 1);
+    CHECK(!cui_wants_keyboard(ui));
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+    run(ui, build_click_on_press, &c, 2);
+    CHECK(cui_wants_keyboard(ui));
+    cui_input_key(ui, CUI_KEY_ESCAPE, true, 0);
+    cui_input_key(ui, CUI_KEY_ESCAPE, false, 0);
+    run(ui, build_click_on_press, &c, 2);
+
+    /* Menu opens on press and stays open */
+    cui_vec2 p_menu = center(rect_of(ui, c.id_menu));
+    cui_input_mouse_move(ui, p_menu.x, p_menu.y);
+    run(ui, build_click_on_press, &c, 1);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+    run(ui, build_click_on_press, &c, 1);
+    CHECK(c.menu_open_seen);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+    run(ui, build_click_on_press, &c, 1);
+    CHECK(c.menu_open_seen);
+    cui_input_key(ui, CUI_KEY_ESCAPE, true, 0);
+    cui_input_key(ui, CUI_KEY_ESCAPE, false, 0);
+    run(ui, build_click_on_press, &c, 2);
+
+    /* Dialog scrim closes on press when global_press is true, but border resize does NOT close it */
+    c.dialog_open = true;
+    run(ui, build_click_on_press, &c, 45);   /* let dialog spring settle so resize edge is active */
+    cui_rect dp = rect_of(ui, c.id_dialog_panel);
+    CHECK(dp.w > 100 && dp.h > 40);
+    /* Press right edge to resize: must stay open */
+    cui_input_mouse_move(ui, dp.x + dp.w + 2.0f, dp.y + dp.h * 0.5f);
+    run(ui, build_click_on_press, &c, 1);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+    run(ui, build_click_on_press, &c, 1);
+    CHECK(c.dialog_open);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+    run(ui, build_click_on_press, &c, 1);
+    CHECK(c.dialog_open);
+    /* Press far on scrim: closes immediately on press */
+    cui_input_mouse_move(ui, 8.0f, 8.0f);
+    run(ui, build_click_on_press, &c, 1);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+    run(ui, build_click_on_press, &c, 1);
+    CHECK(!c.dialog_open);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+    run(ui, build_click_on_press, &c, 1);
+
+    cui_destroy(ui);
+
+    /* A kanban card can start a drag: dragging it is not a click, a click lands on release */
+    ui = new_ctx();
+    cui_set_viewport(ui, 900, 800, 1);
+    cui_set_click_on_press(ui, true);
+    plan_ctx a;
+    memset(&a, 0, sizeof a);
+    a.cols[0][0] = 1; a.cols[0][1] = 2; a.len[0] = 2;
+    a.cols[1][0] = 4; a.len[1] = 1;
+    run(ui, build_plan, &a, 3);
+    cui_rect k1 = rect_of(ui, a.card_ids[1]), k4 = rect_of(ui, a.card_ids[4]);
+    drag2(ui, build_plan, &a, k1.x + 40, k1.y + 20, k4.x + 60, k4.y + k4.h + 20, 8);
+    CHECK(a.moved && a.mv.card == 1 && !a.clicked);
+    kb_move(&a);
+    a.moved = false;
+    run(ui, build_plan, &a, 2);
+    cui_rect k2 = rect_of(ui, a.card_ids[2]);
+    cui_input_mouse_move(ui, k2.x + 30, k2.y + 20);
+    run(ui, build_plan, &a, 1);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+    run(ui, build_plan, &a, 1);
+    CHECK(!a.clicked);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+    run(ui, build_plan, &a, 1);
+    CHECK(a.clicked && !a.moved);
+    cui_destroy(ui);
+
+    /* The window buttons of a custom title bar act on release, as the system's do; the app's
+     * controls in the bar follow the setting */
+    tbar_ctx t = { .custom = true, .resizable = true };
+    ui = tbar_ctx_new(&t);
+    cui_set_click_on_press(ui, true);
+    run(ui, build_tbar, &t, 3);
+    cui_vec2 tool = center(rect_of(ui, t.tool_id));
+    cui_vec2 close = center(rect_of(ui, scoped_id(ui, "main", "#close")));
+    cui_input_mouse_move(ui, tool.x, tool.y);
+    run(ui, build_tbar, &t, 1);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+    run(ui, build_tbar, &t, 1);
+    CHECK(t.tool == 1);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+    run(ui, build_tbar, &t, 2);
+    CHECK(t.tool == 1);
+    cui_input_mouse_move(ui, close.x, close.y);
+    run(ui, build_tbar, &t, 1);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+    run(ui, build_tbar, &t, 1);
+    CHECK(t.pressed[CUI_WINDOW_BUTTON_CLOSE] == 0);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+    run(ui, build_tbar, &t, 1);
+    CHECK(t.pressed[CUI_WINDOW_BUTTON_CLOSE] == 1);
+    /* sliding off before the release cancels it */
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+    run(ui, build_tbar, &t, 1);
+    cui_input_mouse_move(ui, close.x, close.y + 200);
+    run(ui, build_tbar, &t, 1);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+    run(ui, build_tbar, &t, 2);
+    CHECK(t.pressed[CUI_WINDOW_BUTTON_CLOSE] == 1);
+    cui_destroy(ui);
+}
+
 /** Share one software renderer across the test contexts and return a failing
  * exit status to CTest if any check in the suite fails. */
 /* find bar from code, tone marks, doc tab context menu ---------------------- */
@@ -17838,14 +19183,14 @@ static void build_close_self(cui_ctx *ui, void *u) {
         bool clicked = cui_button(ui, "Close me");
         s->inside = cui_last_rect(ui);
         if (clicked) {
-            if (s->mode == 0) cui_popover_close(ui, "p");   /* the trap: misses the popover */
+            if (s->mode == 0) cui_popover_close(ui, "p");   /* finds the popover by the name it began with (#183) */
             else cui_popover_close_self(ui);
         }
     }
 }
 
 static void test_popover_close_self(void) {
-    printf("popover: close_self closes the popover it is called in; close with its own id from inside misses\n");
+    printf("popover: close_self closes the popover it is called in; so does close with its own id from inside\n");
     cui_ctx *ui = new_ctx();
     pa_ctx s;
     memset(&s, 0, sizeof s);
@@ -17857,7 +19202,10 @@ static void test_popover_close_self(void) {
     cui_vec2 c = center(s.inside);
     click_at(ui, build_close_self, &s, c.x, c.y);
     run(ui, build_close_self, &s, 3);
-    CHECK(cui_popover_is_open(ui, "p"));       /* the documented trap */
+    CHECK(!cui_popover_is_open(ui, "p") && s.inside.w == 0);
+    cui_popover_open(ui, "p");
+    run(ui, build_close_self, &s, 3);
+    CHECK(s.inside.w > 0);
     s.mode = 1;
     c = center(s.inside);
     click_at(ui, build_close_self, &s, c.x, c.y);
@@ -18639,6 +19987,9 @@ int main(void) {
     test_nav_highlight();
     test_jn_small();
     test_clipboard_api();
+    test_clip_stack_overflow();
+    test_disabled_scope_overflow();
+    test_id_stack_overflow();
     test_clock_step_bound();
     test_toggles_and_slider();
     test_text_input();
@@ -18658,6 +20009,7 @@ int main(void) {
     test_focus_scope_canvas();
     test_nested_focus();
     test_nested_textarea_mixed_wheel();
+    test_code_block_wheel_drift();
     test_canvas_rail_wheel();
     test_number_edit_commit();
     test_searchable_select_reopen();
@@ -18703,6 +20055,8 @@ int main(void) {
     test_data_grid_home_range();
     test_table_focus();
     test_table_reveal_row();
+    test_table_group_row();
+    test_data_plain();
     test_sort_descending_first();
     test_filter_handoff();
     test_tree_table();
@@ -18752,6 +20106,7 @@ int main(void) {
     test_dials();
     test_candles();
     test_disabled_candlestick_wheel();
+    test_candlestick_focus_ring();
     test_month();
     test_tour();
     test_photo();
@@ -18774,6 +20129,7 @@ int main(void) {
     test_node_editor();
     test_node_editor_state_select();
     test_node_editor_marquee_edge();
+    test_node_editor_plain();
     test_disabled_node_editor_wheel();
     test_board();
     test_board_modes();
@@ -18820,7 +20176,15 @@ int main(void) {
     test_menu();
     test_focus_id();
     test_focus_trap();
+    test_dialog_returns_focus();
+    test_dialog_return_focus_redraws();
+    test_dialog_popover_close_returns_focus();
+    test_dialog_removed_focus_returns();
+    test_dialog_handoff_keeps_focus();
+    test_dialog_nested_returns_focus();
     test_modal_popup_focus_trap();
+    test_popover_closes_itself();
+    test_popover_opens_same_named_child();
     test_tag_limit_batch();
     test_tag_remove_keeps_hidden();
     test_extras();
@@ -18857,6 +20221,7 @@ int main(void) {
     test_sankey_node_colors();
     test_sankey_link_click();
     test_gantt_state();
+    test_planning_plain();
     test_renderer();
     test_scroll_fade();
     test_pretty_wrap();
@@ -18864,10 +20229,14 @@ int main(void) {
     test_tooltip_hover_delay();
     test_tooltip_hidden_by_own_popover();
     test_tooltip_dismissed_by_press();
+    test_tooltip_utf8_limit();
+    test_label_tooltip_utf8_limit();
     test_truncated_tooltip_covered();
     test_number_roll();
     test_long_number_roll();
     test_punctuation_keys();
+    test_click_on_press();
+    test_click_on_press_scope_overflow();
     test_stress();
     test_atlas_pressure();
     cui_sw_destroy(g_sw);

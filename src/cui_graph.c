@@ -773,9 +773,11 @@ cui_graph_result cui_graph_view_ex(cui_ctx *ui, const char *id_str, const cui_gr
     cui_node *nd = &ui->nodes[en];
     nd->w = o->width.kind ? o->width : CUI_FILL;
     nd->h = CUI_PX(o->height > 0 ? o->height : 360);
-    nd->bg = ui->mode == CUI_THEME_DARK ? cui_mix(CUI_C(ui, BACKGROUND), CUI_C(ui, SURFACE), 0.45f) : CUI_C(ui, SURFACE_MUTED);
-    nd->border = 1; nd->border_color = CUI_C(ui, BORDER);
-    nd->radius = CUI_CORNERS(ui->theme.radius_panel);
+    if (!o->plain) {   /* plain: the app draws what is behind the graph; the focus ring stays */
+        nd->bg = ui->mode == CUI_THEME_DARK ? cui_mix(CUI_C(ui, BACKGROUND), CUI_C(ui, SURFACE), 0.45f) : CUI_C(ui, SURFACE_MUTED);
+        nd->border = 1; nd->border_color = CUI_C(ui, BORDER);
+        nd->radius = CUI_CORNERS(ui->theme.radius_panel);
+    }
     nd->flags |= CUI_NF_CLIP;
     nd->direction = CUI_DIRECTION_LTR;
     cui__mark_interactive(ui, en, CUI_IF_FOCUSABLE | CUI_IF_DRAG);

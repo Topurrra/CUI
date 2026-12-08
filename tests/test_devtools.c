@@ -57,6 +57,27 @@ static void key(cui_ctx *ui, build_fn fn, void *u, cui_key k, int mods) {
 }
 static void type(cui_ctx *ui, build_fn fn, void *u, const char *s) { cui_input_text(ui, s); run(ui, fn, u, 1); }
 
+/* `plain` components leave out their own fill and border. The tests draw this backdrop,
+ * which no theme uses, behind them and look for it where the container would cover it. */
+#define PLAIN_BACKDROP CUI_RGB(0xC81EA0)
+
+/** Render a 900 by 600 frame and say whether the pixel at (x, y) is the plain backdrop. */
+static bool shows_backdrop(cui_ctx *ui, float x, float y) {
+    enum { width = 900, height = 600, stride = width * 4 };
+    static unsigned char px[height * stride];
+    cui_sw_render(g_sw, cui_get_draw_data(ui), px, width, height, stride, CUI_SW_RGBA);
+    const unsigned char *p = &px[(int)y * stride + 4 * (int)x];
+    cui_color c = PLAIN_BACKDROP;
+    return p[0] == c.r && p[1] == c.g && p[2] == c.b;
+}
+
+/** Of the left edge's middle (where a border is) and a point 4 in from it (where only the
+ * fill is), how many show the backdrop: 0 with the container, 2 without it. */
+static int backdrop_points(cui_ctx *ui, cui_rect r) {
+    float y = r.y + r.h / 2;
+    return shows_backdrop(ui, r.x, y) + shows_backdrop(ui, r.x + 4, y);
+}
+
 /* moves the pointer over `r` until *hovered reads `want`; false when it never does */
 static bool find(cui_ctx *ui, build_fn fn, void *u, cui_rect r, const int *hovered, int want, float *x, float *y) {
     for (float yy = r.y + 3; yy < r.y + r.h; yy += 6)
@@ -575,6 +596,29 @@ static void test_hosted_graph_anchor(void) {
     }
     cui_destroy(ui);
 }
+static void build_plain_graph(cui_ctx *ui, void *u) {
+    static const cui_graph_node nodes[] = { { "app" }, { "ui", "libcui" } };
+    static const cui_graph_edge edges[] = { { 0, 1 } };
+    cui_column(ui, .width = CUI_FILL, .bg = PLAIN_BACKDROP) cui_graph_view(ui, "deps", nodes, 2, edges, 1, .height = 300, .plain = *(bool *)u);
+}
+
+/** `plain` leaves out the graph's fill and border but keeps its keyboard focus ring. */
+static void test_graph_plain(void) {
+    printf("dependency graph: plain leaves out the background and keeps the focus ring\n");
+    for (int k = 0; k < 2; k++) {
+        bool plain = k != 0;
+        cui_ctx *ui = new_ctx(900, 600);
+        run(ui, build_plain_graph, &plain, 4);
+        cui_rect r = cui_get_rect(ui, cui_make_id(ui, "deps"));
+        CHECK(r.w > 800 && r.h == 300);
+        CHECK_EQ(backdrop_points(ui, r), plain ? 2 : 0);
+        key(ui, build_plain_graph, &plain, CUI_KEY_TAB, 0);
+        run(ui, build_plain_graph, &plain, 2);
+        CHECK(!shows_backdrop(ui, r.x - 2, r.y + r.h / 2));   /* the ring, outside the edge */
+        cui_destroy(ui);
+    }
+}
+
 static void test_graph(void) {
     printf("dependency graph: every node reachable, click, keys, cycles, bad edges, top down, 400 nodes\n");
     static const cui_graph_node nodes[] = { { "app" }, { "ui", "libcui" }, { "net" }, { "tls" }, { "zlib" }, { "platform" } };
@@ -674,6 +718,84 @@ static void test_waterfall(void) {
     run(ui, build_wf, &c, 2);
     CHECK(c.sel == -1);
     cui_destroy(ui);
+}
+
+/* Render the labels as well as the fills and the selected, hovered span. */
+static void span_palette_image(bool trace, cui_theme_mode mode, const cui_color *colors, int count,
+                               const uint32_t keys[3], unsigned char *px) {
+    cui_ctx *ui = new_ctx(640, 160);
+    cui_set_theme(ui, mode);
+    cui_trace_track track = { "Worker", false };
+    cui_flame_span fs[3];
+    cui_trace_span ts[3];
+    for (int i = 0; i < 3; i++) {
+        fs[i] = (cui_flame_span){ "Work", i, i + 1, 0, keys[i] };
+        ts[i] = (cui_trace_span){ "Work", i, i + 1, 0, 0, keys[i] };
+    }
+    int sel = 2;
+    cui_id id = cui_make_id(ui, "capture");
+    cui_flame_view fv = { 0, 3, 0 };
+    cui_trace_view tv = { .start = 0, .end = 3 };
+    for (int frame = 0; frame < 3; frame++) {
+        cui_begin_frame(ui, 1.0f / 60);
+        if (trace) {
+            if (!colors && count == 0) cui_trace_view(ui, "capture", &track, 1, ts, 3, &tv, &sel, .height = 120);
+            else cui_trace_view(ui, "capture", &track, 1, ts, 3, &tv, &sel, .height = 120,
+                                .colors = colors, .color_count = count);
+        } else {
+            if (!colors && count == 0) cui_flame_graph(ui, "capture", fs, 3, &fv, &sel, .height = 120);
+            else cui_flame_graph(ui, "capture", fs, 3, &fv, &sel, .height = 120,
+                                 .colors = colors, .color_count = count);
+        }
+        cui_end_frame(ui);
+        cui_rect r = trace ? cui_trace_span_rect(ui, id, &ts[sel]) : cui_flame_span_rect(ui, id, &fs[sel]);
+        CHECK(r.w > 40 && r.h > 0);
+        cui_input_mouse_move(ui, r.x + r.w * 0.75f, r.y + r.h * 0.5f);
+    }
+    cui_sw_render(g_sw, cui_get_draw_data(ui), px, 640, 160, 640 * 4, CUI_SW_RGBA);
+    cui_destroy(ui);
+}
+
+static void test_span_palette(void) {
+    printf("span palette: flame and trace use each palette's hue and shade, or the six series by default\n");
+    const size_t bytes = 640 * 160 * 4;
+    unsigned char *expected = malloc(bytes), *actual = malloc(bytes), *legacy = malloc(bytes);
+    CHECK(expected && actual && legacy);
+    if (!expected || !actual || !legacy) {
+        free(legacy); free(actual); free(expected);
+        return;
+    }
+
+    const uint32_t keys[] = { 5, 6, 11 }, equivalent[] = { 3, 2, 7 };
+    for (int dark = 0; dark <= 1; dark++) {
+        cui_theme_mode mode = dark ? CUI_THEME_DARK : CUI_THEME_LIGHT;
+        cui_ctx *ui = new_ctx(640, 160);
+        cui_set_theme(ui, mode);
+        cui_begin_frame(ui, 1.0f / 60); /* apply the theme before taking a literal color */
+        cui_end_frame(ui);
+        /* Given seven entries: 5 maps to series index 3; 6 to 2; 11 to 1 in the next shade.
+         * One entry is an already resolved RGBA, the others are theme tokens. */
+        cui_color colors[7] = { [4] = CUI_COLOR_SERIES(1), [5] = cui_color_of(ui, CUI_COLOR_SERIES(3)), [6] = CUI_COLOR_SERIES(2) };
+        cui_destroy(ui);
+        for (int tr = 0; tr <= 1; tr++) {
+            span_palette_image(tr != 0, mode, NULL, 0, equivalent, expected);
+            span_palette_image(tr != 0, mode, NULL, 0, keys, legacy);
+            CHECK(memcmp(expected, legacy, bytes) != 0);
+            /* When the same chart uses the seven-entry palette, then every pixel, including the
+             * labels and selection, matches the equivalent legacy hue/shade assignment. */
+            span_palette_image(tr != 0, mode, colors, 7, keys, actual);
+            CHECK(memcmp(expected, actual, bytes) == 0);
+            /* Given a missing color pointer or a nonpositive count, when rendered, then the
+             * chart stays pixel-identical to the six theme series. */
+            span_palette_image(tr != 0, mode, NULL, 7, keys, actual);
+            CHECK(memcmp(legacy, actual, bytes) == 0);
+            span_palette_image(tr != 0, mode, colors, 0, keys, actual);
+            CHECK(memcmp(legacy, actual, bytes) == 0);
+            span_palette_image(tr != 0, mode, colors, -1, keys, actual);
+            CHECK(memcmp(legacy, actual, bytes) == 0);
+        }
+    }
+    free(legacy); free(actual); free(expected);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -1650,6 +1772,26 @@ static void build_cv(cui_ctx *ui, void *u) {
     c->r = cui_coverage(ui, "cov", cv2_files, 4);
     if (c->r.activated >= 0) c->activated = c->r.activated;
 }
+static void build_plain_cv(cui_ctx *ui, void *u) {
+    cui_column(ui, .width = CUI_FILL, .bg = PLAIN_BACKDROP) cui_coverage(ui, "cov", cv2_files, 4, .plain = *(bool *)u);
+}
+
+/** `plain` leaves out the coverage tree's own fill and border; its header band stays. */
+static void test_coverage_plain(void) {
+    printf("coverage: plain leaves out the background\n");
+    for (int k = 0; k < 2; k++) {
+        bool plain = k != 0;
+        cui_ctx *ui = new_ctx(900, 600);
+        cui_input_mouse_leave(ui);
+        run(ui, build_plain_cv, &plain, 3);
+        cui_rect r = cui_get_rect(ui, cui_make_id(ui, "cov"));
+        CHECK(r.w > 800 && r.h > 200);
+        CHECK_EQ(backdrop_points(ui, r), plain ? 2 : 0);
+        CHECK(!shows_backdrop(ui, r.x + 4, r.y + 10));   /* the header band */
+        cui_destroy(ui);
+    }
+}
+
 static void test_coverage(void) {
     printf("coverage: totals, folders, sort, fold, activate a file\n");
     cv_ctx c;
@@ -1905,8 +2047,10 @@ int main(void) {
     test_keymap();
     test_commits();
     test_graph();
+    test_graph_plain();
     test_hosted_graph_anchor();
     test_waterfall();
+    test_span_palette();
     test_trace();
     test_trace_links();
     test_trace_links_move();
@@ -1925,6 +2069,7 @@ int main(void) {
     test_histogram_far_time();
     test_histogram_disable();
     test_coverage();
+    test_coverage_plain();
     test_blame();
     test_blame_no_commits();
     test_flags();
