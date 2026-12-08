@@ -967,6 +967,7 @@ static void cui__edit_follow_caret(cui__edit_frame *c, const cui__edit_result *r
             cr.h = c->line_h;
         }
         cr.w = 1;
+        ui->text_input_secret = c->password || c->e->show_password;   /* shown or hidden, still a password */
         ui->platform.set_text_input_rect(ui->platform.user, cr);
     }
 }

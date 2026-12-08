@@ -421,6 +421,9 @@ typedef struct cui_platform_iface {
 } cui_platform_iface;
 CUI_API void cui_set_platform(cui_ctx *ui, const cui_platform_iface *platform);
 CUI_API void cui_get_platform(cui_ctx *ui, cui_platform_iface *out);   /* the services set now, to wrap one (a test that keeps the clipboard to itself) */
+/* Whether the text field that last called set_text_input_rect is a password field: a platform's IME anchor keeps no
+ * text, suggestions or learning for it. Read it inside or right after set_text_input_rect. */
+CUI_API bool cui_text_input_secret(cui_ctx *ui);
 /* For a platform layer whose window_frame hook returns true: what the last frame's cui_title_bar
  * has at x, y (window points). CUI_TITLE_BAR_CAPTION moves the window: the bar's empty space and
  * its title. CUI_TITLE_BAR_MAXIMIZE is the maximize button, where Windows 11 offers its snap
