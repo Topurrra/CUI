@@ -17,7 +17,9 @@ const btn = (e) => (e.button === 2 ? 1 : e.button === 1 ? 2 : 0);   // cui_mouse
 
 // opts: wasm (absolute URL or WebAssembly.Module), content, renderer, dark, accent,
 //       onCursor(cursor), onClipboard(text), onTextRect(rect|null), onFrame(n), onError(message),
-//       workerUrl (default: render_worker.js beside this file)
+//       workerUrl (default: render_worker.js beside this file),
+//       keepFocus(pointerEvent) (optional: true leaves the focus where it is instead of moving it to the canvas, e.g. an
+//       IME anchor that holds the on-screen keyboard open; without it every press focuses the canvas, as before)
 export function startWorkerCanvas(canvas, opts) {
   const worker = new Worker(opts.workerUrl || new URL('./render_worker.js', import.meta.url), { type: 'module' });
   const touch = new TouchScroll(opts.touch);
@@ -105,7 +107,7 @@ export function startWorkerCanvas(canvas, opts) {
 
   on('pointerdown', (e) => {
     if (e.pointerType === 'mouse' && e.button > 2) return;
-    canvas.focus({ preventScroll: true });
+    if (!opts.keepFocus?.(e)) canvas.focus({ preventScroll: true });
     try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* synthetic pointers have no capture */ }
     const [px, py] = pos(e);
     if (e.pointerType === 'touch') { touch.down(e.clientX, e.clientY, e.timeStamp); touchX = px; touchY = py; }

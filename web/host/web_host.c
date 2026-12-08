@@ -193,6 +193,8 @@ EXPORT(inst_wants_keyboard) int inst_wants_keyboard(web_inst *in) { return cui_w
  * points), or 0 when none has focus. The page keeps a hidden text area there,
  * because browsers open the IME candidate window only at a focused DOM input. */
 EXPORT(inst_text_rect) const float *inst_text_rect(web_inst *in) { return in->caret_live ? in->caret : NULL; }
+/* 1 when the field with that caret is a password field (cui_text_input_secret): the page keeps nothing of its text */
+EXPORT(inst_text_secret) int inst_text_secret(web_inst *in) { return in->caret_live && cui_text_input_secret(in->ui) ? 1 : 0; }
 
 EXPORT(inst_mouse_move) void inst_mouse_move(web_inst *in, float x, float y) { cui_input_mouse_move(in->ui, x, y); }
 EXPORT(inst_mouse_button) void inst_mouse_button(web_inst *in, int b, int down) { cui_input_mouse_button(in->ui, (cui_mouse_button)b, down != 0); }

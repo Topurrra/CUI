@@ -1115,6 +1115,7 @@ struct cui_ctx {
     void *text_fx_data;
     int text_fx_base;              /* byte offset of the line being drawn */
     float text_fx_line_y;
+    bool text_input_secret;        /* the field that reported the last set_text_input_rect hides its text (cui_text_input_secret) */
 };
 
 /* ---- theme ---- */

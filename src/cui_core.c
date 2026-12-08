@@ -298,6 +298,7 @@ void cui_set_platform(cui_ctx *ui, const cui_platform_iface *p) {
     if (p) ui->platform = *p; else memset(&ui->platform, 0, sizeof ui->platform);
 }
 void cui_get_platform(cui_ctx *ui, cui_platform_iface *out) { if (out) *out = ui->platform; }
+bool cui_text_input_secret(cui_ctx *ui) { return ui && ui->text_input_secret; }
 
 void cui_set_clipboard_text(cui_ctx *ui, const char *text) {
     if (text && ui->platform.set_clipboard) ui->platform.set_clipboard(ui->platform.user, text);

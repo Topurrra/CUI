@@ -5208,7 +5208,7 @@ static cui_code_editor_result cui__code_editor_ex_body(cui_ctx *ui, const char *
     {
         cui_rect cr = { f.gx + CUI__ED_GAP + (float)((double)f.caret_vcol * f.cw - st->sx),
                         f.br.y + CUI__ED_INSET + (float)((double)f.caret_row * f.lh - st->sy), 1, f.lh };
-        if (f.focused && ui->platform.set_text_input_rect) ui->platform.set_text_input_rect(ui->platform.user, cr);
+        if (f.focused && ui->platform.set_text_input_rect) { ui->text_input_secret = false; ui->platform.set_text_input_rect(ui->platform.user, cr); }
         res.caret_x = cr.x;
         res.caret_y = cr.y;
         res.caret_h = cr.h;
