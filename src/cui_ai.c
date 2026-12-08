@@ -891,14 +891,14 @@ static void cui__composer_attachments(cui_ctx *ui, const cui_composer_opts *o, i
 }
 
 /* the round send button; it turns into stop while busy */
-static bool cui__composer_send(cui_ctx *ui, cui__cmp_state *st, cui_id sid, bool can, bool busy) {
+static bool cui__composer_send(cui_ctx *ui, cui__cmp_state *st, cui_id sid, bool can, bool busy, float side) {
     cui_interact sr = cui__interact(ui, sid, CUI_IF_FOCUSABLE);
     bool hit = (sr.clicked || sr.keyboard_activate) && can;
     if (st->send.x <= 0) st->send.x = 1;
     cui__spring(ui, &st->send, sr.pressed ? 0.88f : 1.0f, CUI_SPRING_SNAPPY);
     int sb = cui__node_new(ui, sid);
     cui_node *sn = &ui->nodes[sb];
-    sn->w = CUI_PX(32); sn->h = CUI_PX(32); sn->radius = CUI_CORNERS(ui->theme.radius_surface - 10);
+    sn->w = CUI_PX(side); sn->h = CUI_PX(side); sn->radius = CUI_CORNERS(ui->theme.radius_surface - 10);
     sn->dir = CUI_STACK; sn->align = CUI_ALIGN_CENTER; sn->justify = CUI_JUSTIFY_CENTER;
     cui_color on_bg = cui__emphasis(ui);
     cui_color on_fg = ui->accent == CUI_ACCENT_NEUTRAL ? CUI_C(ui, BACKGROUND) : CUI_C(ui, ACCENT_FOREGROUND);
@@ -934,11 +934,12 @@ static void cui__composer_editor(cui_ctx *ui, const cui__cmp_ids *ids, cui__cmp_
     cui__open(ui, bar);
     cui_button_opts bo;
     memset(&bo, 0, sizeof bo);
-    bo.variant = CUI_BUTTON_OUTLINE; bo.size = CUI_SIZE_SM; bo.tooltip = "Attach files";
+    cui_control_size csz = o->touch ? CUI_SIZE_LG : CUI_SIZE_SM;   /* touch: the buttons are 44 */
+    bo.variant = CUI_BUTTON_OUTLINE; bo.size = csz; bo.tooltip = "Attach files";
     if (o->attach_menu) {   /* the + opens the app's menu */
         cui_menu_opts mo;
         memset(&mo, 0, sizeof mo);
-        mo.icon = CUI_ICON_PLUS; mo.icon_only = true; mo.variant = CUI_BUTTON_OUTLINE; mo.size = CUI_SIZE_SM;
+        mo.icon = CUI_ICON_PLUS; mo.icon_only = true; mo.variant = CUI_BUTTON_OUTLINE; mo.size = csz;
         mo.placement = CUI_PLACE_TOP_START; mo.radius = ui->theme.radius_surface - 10;
         if (cui_menu_begin(ui, "Attach", &mo)) { o->attach_menu(ui, o->toolbar_user); cui_menu_end(ui); }
     } else {
@@ -956,12 +957,12 @@ static void cui__composer_editor(cui_ctx *ui, const cui__cmp_ids *ids, cui__cmp_
     if (o->mic) {
         cui_button_opts mo;
         memset(&mo, 0, sizeof mo);
-        mo.variant = CUI_BUTTON_GHOST; mo.size = CUI_SIZE_SM; mo.tooltip = "Record a voice message";
+        mo.variant = CUI_BUTTON_GHOST; mo.size = csz; mo.tooltip = "Record a voice message";
         if (cui__icon_button_id(ui, ids->mic, CUI_ICON_MIC, &mo)) *result |= CUI_COMPOSER_RECORD;
         ui->nodes[ui->last_node].radius = CUI_CORNERS(ui->theme.radius_surface - 10);
     }
     bool can = o->busy || !empty;
-    if (cui__composer_send(ui, st, ids->sid, can, o->busy)) *result |= o->busy ? CUI_COMPOSER_STOP : CUI_COMPOSER_SEND;
+    if (cui__composer_send(ui, st, ids->sid, can, o->busy, o->touch ? 44 : 32)) *result |= o->busy ? CUI_COMPOSER_STOP : CUI_COMPOSER_SEND;
     cui__close(ui);
 }
 
@@ -976,7 +977,7 @@ static void cui__composer_recorder(cui_ctx *ui, const cui__cmp_ids *ids, cui__cm
     cui__open(ui, row);
     cui_button_opts bo;
     memset(&bo, 0, sizeof bo);
-    bo.variant = CUI_BUTTON_OUTLINE; bo.size = CUI_SIZE_SM; bo.tooltip = "Cancel";
+    bo.variant = CUI_BUTTON_OUTLINE; bo.size = o->touch ? CUI_SIZE_LG : CUI_SIZE_SM; bo.tooltip = "Cancel";
     if (cui__icon_button_id(ui, ids->cancel, CUI_ICON_X, &bo)) *result |= CUI_COMPOSER_CANCEL;
     ui->nodes[ui->last_node].radius = CUI_CORNERS(ui->theme.radius_surface - 10);
     /* the dot blinks slowly, the one motion here that no level drives; it holds still under reduced motion */
@@ -993,7 +994,7 @@ static void cui__composer_recorder(cui_ctx *ui, const cui__cmp_ids *ids, cui__cm
     cui_voice_wave_opts wo;
     memset(&wo, 0, sizeof wo);
     cui_voice_wave_ex(ui, "levels", o->levels, o->level_count, &wo);
-    if (cui__composer_send(ui, st, ids->sid, true, false)) *result |= CUI_COMPOSER_VOICE;
+    if (cui__composer_send(ui, st, ids->sid, true, false, o->touch ? 44 : 32)) *result |= CUI_COMPOSER_VOICE;
     cui__close(ui);
 }
 
@@ -1060,7 +1061,7 @@ int cui_chat_composer_ex(cui_ctx *ui, const char *id_str, char *buf, size_t cap,
     int maxl = o->max_lines > 0 ? o->max_lines : 8;
     lines = CUI_CLAMP(lines, 1, maxl);
     float input_h = lines * line_h + 12;
-    if (recording) cui__composer_recorder(ui, &ids, st, o, input_h + 4 + 32, &result);   /* the box's gap, then the toolbar, as tall as send */
+    if (recording) cui__composer_recorder(ui, &ids, st, o, input_h + 4 + (o->touch ? 44 : 32), &result);   /* the box's gap, then the toolbar, as tall as send */
     else cui__composer_editor(ui, &ids, st, buf, cap, o, input_h, empty, &result);
     cui_pop_id(ui);
     cui__close(ui);

@@ -3698,6 +3698,7 @@ typedef struct cui_composer_opts {
     void (*attach_menu)(cui_ctx *ui, void *user);
     void (*after_attach)(cui_ctx *ui, void *user);
     void *toolbar_user;
+    bool touch;                /* opt in: the + (and its menu), the microphone, cancel and send are 44 dp touch targets (default: as before) */
 } cui_composer_opts;
 CUI_API int cui_chat_composer_ex(cui_ctx *ui, const char *id, char *buf, size_t cap, const cui_composer_opts *opts);
 
