@@ -162,10 +162,19 @@ export class GLRenderer {
     gl.uniform1i(this.uTex, 0);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindVertexArray(this.vao);
+    // A module on shared memory (wasm threads): WebGL refuses views of a SharedArrayBuffer, so the vertices and indices
+    // are copied into one reused staging buffer first. A plain module uploads straight from its memory, as before.
+    const shared = typeof SharedArrayBuffer !== 'undefined' && buf instanceof SharedArrayBuffer;
+    const upload = (target, p, len) => {
+      if (!shared) { gl.bufferData(target, new Uint8Array(buf, p, len), gl.STREAM_DRAW); return; }
+      if (!this.stage || this.stage.length < len) this.stage = new Uint8Array(Math.max(len, 65536, this.stage ? this.stage.length * 2 : 0));
+      this.stage.set(new Uint8Array(buf, p, len));
+      gl.bufferData(target, this.stage, gl.STREAM_DRAW, 0, len);
+    };
     gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo);
-    gl.bufferData(gl.ARRAY_BUFFER, new Uint8Array(buf, x.dd_vertices(dd), x.dd_vertex_count(dd) * 64), gl.STREAM_DRAW);
+    upload(gl.ARRAY_BUFFER, x.dd_vertices(dd), x.dd_vertex_count(dd) * 64);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.ebo);
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint8Array(buf, x.dd_indices(dd), ic * 4), gl.STREAM_DRAW);
+    upload(gl.ELEMENT_ARRAY_BUFFER, x.dd_indices(dd), ic * 4);
     const atlas = x.dd_font_atlas(dd);
     const cmds = x.dd_commands(dd), n = x.dd_command_count(dd);
     const f32 = new Float32Array(buf), u32 = new Uint32Array(buf);
