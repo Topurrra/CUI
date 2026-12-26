@@ -13250,7 +13250,7 @@ static int md_collect(cui_ctx *ui, md_test *m, char out[][64], bool *wiki, int m
             if (!m->res.hovered_link) continue;
             CHECK(m->res.hovered_rect.w > 0 && m->res.hovered_rect.h > 0);
             bool seen = false;
-            for (int k = 0; k < n; k++) seen = seen || strcmp(out[k], m->res.hovered_link) == 0;
+            for (int k = 0; k < n && k < max; k++) seen = seen || strcmp(out[k], m->res.hovered_link) == 0;
             if (!seen && n < max) { snprintf(out[n], 64, "%s", m->res.hovered_link); wiki[n++] = m->res.hovered_is_wiki; }
         }
     }
