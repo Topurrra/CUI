@@ -145,6 +145,14 @@ int main(void) {
     settle(apps, 2, frames);
     CHECK(!cui_app_pending(a) && !cui_app_pending(b));
 
+    /* The public worker API must wake the requested app in the polled loop as well. */
+    cui_app_wake(b);
+    cui_app_wake(b);
+    pass(apps, 2, frames);
+    CHECK(cui_app_pending(b) && !cui_app_pending(a));
+    settle(apps, 2, frames);
+    CHECK(!cui_app_pending(a) && !cui_app_pending(b));
+
     /* idle costs no CPU: a wait of 1.2 s for a timer uses next to no processor time */
     cui_request_wakeup(cui_app_ui(a), 1.2f);
     double c0 = cpu_s();

@@ -130,6 +130,7 @@ typedef struct {
 } cui__win32;
 
 #define CUI__FS_MSG (WM_APP + 0x52)   /* posted: make the window match fs_want, between frames */
+#define CUI__WAKE_MSG (WM_APP + 0x53) /* a worker woke this window, also in cui_app_wait */
 #define CUI__FS_STRIP_PX 2            /* the top rows of a fullscreen window that stay the app's: the pointer there asks for the chrome */
 
 static void cui__win32_fs_post(cui_app *app, cui__win32 *w);
@@ -2161,7 +2162,7 @@ void *cui__plat_native(cui_app *app) { return cui__w(app)->hwnd; }
 void *cui__plat_native_display(cui_app *app) { (void)app; return NULL; }
 
 void cui__plat_wake(cui_app *app) {
-    PostMessageW(cui__w(app)->hwnd, WM_NULL, 0, 0);
+    PostMessageW(cui__w(app)->hwnd, CUI__WAKE_MSG, 0, 0);
 }
 
 bool cui__plat_window_op(cui_app *app, int op) {
