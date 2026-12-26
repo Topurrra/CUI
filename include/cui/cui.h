@@ -524,6 +524,10 @@ CUI_API void cui_set_reduced_motion(cui_ctx *ui, bool reduced);
  * clicks and Escape that end it go no further. A middle press anywhere else (a tab, a button, a sideways strip) goes
  * to the UI as before, so a middle click still closes a tab. Off: the middle button is passed on untouched. */
 CUI_API void cui_set_middle_autoscroll(cui_ctx *ui, bool on);
+
+/* Optional continuous springs and wheel scrolling. Off by default. Direct
+ * manipulation and reduced motion always take precedence. */
+CUI_API void cui_set_smooth_motion(cui_ctx *ui, bool on);
 CUI_API bool cui_middle_autoscroll_active(cui_ctx *ui);   /* the marker is up (for tests and status lines) */
 /* Layer cache, off by default. On, a popover, menu, dialog, sheet or command palette that is
  * opening or closing is drawn as a group (cui_draw_data.groups): the software renderer draws

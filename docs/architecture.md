@@ -28,6 +28,12 @@ CUI is immediate mode: the app describes its whole interface every frame, and CU
 
 Nothing is retained between frames except what is in `cui_state` and the previous frame's rectangles. That is why components can be plain function calls, and why a component never has to be "removed": when the app stops calling it, its state is collected a few frames later.
 
+### Optional smooth motion
+
+Call `cui_set_smooth_motion(ui, true)` on each participating context. The default is off. Setting the theme motion scale to zero still makes transitions immediate. Fractional wheel events stay direct. Whole wheel steps move the editor and vertical scroll areas toward a clamped destination. A new direction cancels outstanding travel. Local terminal history accumulates fractions until a whole row is available. Applications that request terminal mouse input still receive the original protocol.
+
+The spring advances from the current position and velocity using elapsed time. Only the remaining distance is converted to float in the editor. The context holds a single active editor trajectory. There is no extra render target, worker thread or idle animation loop. See `tests/test_smooth_motion.c` for frame-rate, reversal, long-document and reduced-motion checks.
+
 ## Where things live
 
 ```

@@ -1236,6 +1236,14 @@ int cui__scroll_begin_ex(cui_ctx *ui, cui_id id, const cui_box *box, bool horizo
         bool sideways = (ui->mods & CUI_MOD_SHIFT) && horizontal && dx == 0;
         if (sideways) { dx = dy; dy = 0; }
         if (dy != 0 && max_y > 0) {
+            if (ui->smooth_motion) {
+                if ((st->ty - st->y) * dy > 0 || ui->precise_wheel || ui->autoscroll.active) {
+                    st->ty = st->y;
+                    st->wheel_v = 0;
+                }
+                if (ui->precise_wheel || ui->autoscroll.active)
+                    st->y = cui__clampf(st->ty - dy * line, 0, max_y);
+            }
             st->ty -= dy * line;
             st->last_activity = ui->time;
             ui->scroll_dy = 0;
@@ -1269,7 +1277,12 @@ int cui__scroll_begin_ex(cui_ctx *ui, cui_id id, const cui_box *box, bool horizo
     if (!st->pend) st->ty = cui__clampf(st->ty, 0, max_y);   /* a pending target is clamped by the layout */
     if (st->stick) st->unstuck = st->ty < max_y - 1.0f;
     st->tx = cui__clampf(st->tx, 0, max_x);
-    cui__tween(ui, &st->y, st->ty, 0.14f);
+    if (ui->smooth_motion) {
+        st->y = (float)cui__glide_step(ui, st->y, st->ty, &st->wheel_v);
+    } else {
+        st->wheel_v = 0;
+        cui__tween(ui, &st->y, st->ty, 0.14f);
+    }
     cui__tween(ui, &st->x, st->tx, 0.14f);
     /* snap when close; far down a long list a float can't step by less than its ulp
      * (0.25 px past 2 million), so a fixed 0.25 px threshold could leave it animating forever */

@@ -747,6 +747,7 @@ void cui_input_mouse_button(cui_ctx *ui, cui_mouse_button b, bool down) {
 void cui_input_scroll(cui_ctx *ui, float dx, float dy) {
     const cui_input_event event = { .kind = CUI_INPUT_SCROLL, .delta = {dx, dy} };
     if (cui__input_handled(ui, &event)) return;
+    if (ui->smooth_motion && dy != truncf(dy)) ui->precise_wheel = true;
     ui->scroll_dx += dx;
     ui->scroll_dy += dy;
     cui__poke(ui);
@@ -1227,22 +1228,62 @@ void cui__mark_interactive(cui_ctx *ui, int node, int flags) {
 /* Animation                                                                */
 /* ------------------------------------------------------------------------ */
 
+void cui_set_smooth_motion(cui_ctx *ui, bool on) {
+    if (!ui || ui->smooth_motion == on) return;
+    ui->smooth_motion = on;
+    ui->glide.id = 0;
+    cui_request_redraw(ui);
+}
+
+/* Closed-form displacement from the target. Preserve both position and
+ * velocity on retarget, even on a frame that spans several refreshes. */
+static void cui__advance_spring(cui_spring *s, float target, float w, float bounce, float dt) {
+    float x = s->x - target, v = s->v, decay = w * (1.0f - bounce);
+    float c = 1, t = dt;
+    if (bounce > 0) {
+        float freq = w * sqrtf(bounce * (2.0f - bounce));
+        c = cosf(freq * dt);
+        t = sinf(freq * dt) / freq;
+    }
+    float k = expf(-decay * dt);
+    s->x = target + k * (x * c + (v + decay * x) * t);
+    s->v = k * (v * c - (decay * v + w * w * x) * t);
+}
+
+/* Integrate the small distance outstanding, never the absolute document
+ * coordinate. Scrolls cannot overshoot their bounds or drift in long files. */
+double cui__glide_step(cui_ctx *ui, double from, double to, float *speed) {
+    double delta = to - from;
+    if (fabs(delta) <= 0.125 || ui->theme.motion <= 0.0f) { *speed = 0; return to; }
+    cui_spring s = { (float)-delta, *speed * delta > 0 ? *speed : 0 };
+    cui__advance_spring(&s, 0, 46.0f / ui->theme.motion, 0, ui->step);
+    if (s.x * delta >= 0 || fabsf(s.x) <= 0.125f) { *speed = 0; return to; }
+    *speed = s.v;
+    ui->animating = true;
+    return to + s.x;
+}
+
 float cui__spring(cui_ctx *ui, cui_spring *s, float target, float duration, float bounce) {
     float motion = ui->theme.motion;
     if (motion <= 0.0f || ui->frame <= 1) { s->x = target; s->v = 0; return target; }
     duration *= motion;
     float w = 2.0f * CUI_PI / duration;
-    float k = w * w;
-    float c = 2.0f * (1.0f - bounce) * w;
-    float dt = ui->step;
-    if (dt > 0.1f) dt = 0.1f;
-    int steps = (int)ceilf(dt / (1.0f / 240.0f));
-    if (steps < 1) steps = 1;
-    float h = dt / (float)steps;
-    for (int i = 0; i < steps; i++) {
-        float a = -k * (s->x - target) - c * s->v;
-        s->v += a * h;
-        s->x += s->v * h;
+    if (ui->smooth_motion && bounce >= 0 && bounce < 1 && duration > 0) {
+        if (s->x == target && s->v == 0) return target;
+        cui__advance_spring(s, target, w, bounce, ui->step);
+    } else {
+        float k = w * w;
+        float c = 2.0f * (1.0f - bounce) * w;
+        float dt = ui->step;
+        if (dt > 0.1f) dt = 0.1f;
+        int steps = (int)ceilf(dt / (1.0f / 240.0f));
+        if (steps < 1) steps = 1;
+        float h = dt / (float)steps;
+        for (int i = 0; i < steps; i++) {
+            float a = -k * (s->x - target) - c * s->v;
+            s->v += a * h;
+            s->x += s->v * h;
+        }
     }
     float eps = 0.002f + 0.0005f * fabsf(target);
     if (fabsf(s->x - target) < eps && fabsf(s->v) < eps * 10.0f) { s->x = target; s->v = 0; }
@@ -1471,6 +1512,7 @@ void cui_end_frame(cui_ctx *ui) {
     for (int i = 0; i < 3; i++) { ui->mpressed[i] = false; ui->mreleased[i] = false; }
     for (int i = 0; i < CUI_TOUCH_MAX; i++) { ui->tpressed[i] = false; ui->treleased[i] = false; }
     ui->scroll_dx = ui->scroll_dy = 0;
+    ui->precise_wheel = false;
     memset(ui->kpressed, 0, sizeof ui->kpressed);
     ui->wanted_frame = cui_needs_redraw(ui);
     ui->text_in_len = 0;

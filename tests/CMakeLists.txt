@@ -1,3 +1,6 @@
+add_executable(cui_test_smooth_motion test_smooth_motion.c)
+target_link_libraries(cui_test_smooth_motion PRIVATE cui::cui)
+add_test(NAME cui_test_smooth_motion COMMAND cui_test_smooth_motion)
 add_executable(cui_tests test_main.c)
 target_link_libraries(cui_tests PRIVATE cui::cui)
 if(WIN32 AND NOT MSVC)   # optimized, main inlines every test: more than Windows' default 1 MB of stack

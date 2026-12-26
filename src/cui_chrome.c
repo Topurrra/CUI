@@ -1165,6 +1165,8 @@ typedef struct {
     uint64_t seq_frame;
     cui_id dropped;
     float drop_off;
+    cui_id lit, fading;
+    float selection;
 } cui__dtabs_state;
 
 typedef struct { float hover, slot_hover, xshow, focus; cui_spring x; uint32_t seq; } cui__dtab_state;
@@ -1494,6 +1496,14 @@ static void cui__dtf_build_tab(cui__dtf *f, int k, int vis_sel, float rad, float
     } else {
         n->bg = cui_alpha(CUI_C(ui, HOVER), ts->hover);
     }
+    if (ui->smooth_motion && st->lit && st->selection < 1 && !dragged && !cui__color_set(tb->tint)) {
+        if (active) {
+            cui__folder_paint *paint = n->paint_data;
+            paint->bg = cui_mix(CUI_C(ui, BACKGROUND), paint->bg, st->selection);
+        } else if (tid == st->fading) {
+            n->bg = cui_mix(cui_alpha(CUI_C(ui, FOREGROUND), 0.10f), n->bg, st->selection);
+        }
+    }
     if (dragged) {
         n->elevation = CUI_ELEVATION_FLOATING;
         n->elevation_alpha = st->lift.x;
@@ -1599,6 +1609,17 @@ cui_doc_tabs_result cui_doc_tabs_ex(cui_ctx *ui, const char *id_str, const cui_d
     cui__open(ui, row);
     float rad = CUI__R_ITEM(ui);
     float fs = cui__fs(ui, ui->theme.text_body);
+    /* One crossfade per strip, never one animation allocation per tab. */
+    if (ui->smooth_motion && vis_sel >= 0 && vis_sel < count) {
+        cui__dtabs_state *strip = f.st;
+        cui_id selected_id = f.tid[vis_sel];
+        if (strip->lit != selected_id) {
+            strip->fading = strip->lit;
+            strip->lit = selected_id;
+            strip->selection = strip->fading && f.pose_from < 0 ? 0 : 1;
+        }
+        cui__tween(ui, &strip->selection, 1, CUI__T_HOVER);
+    } else f.st->lit = 0;
     for (int k = 0; k < count; k++) cui__dtf_build_tab(&f, k, vis_sel, rad, fs);
     cui__close(ui);
     cui__scroll_end_ex(ui);

@@ -4415,13 +4415,38 @@ static void cui__edf_pointer(cui__edf *f) {
         if (st->drag && f->lr.active && ui->mdown[0] && !ui->mpressed[0]) cui__edf_drag_select(f);
     }
     if (!ui->mdown[0]) st->drag = st->bar_drag = 0;
+    /* Reject a stale trajectory after switching tabs, typing, a minimap
+     * jump, a modal or a drag. Pointer hits use the last presented offset. */
+    bool glide = ui->smooth_motion && ui->theme.motion > 0 && !ui->autoscroll.active &&
+                 !ui->mdown[0] && !ui->mpressed[1] && !ui->prev_modal.id && !E->reveal;
+    if (ui->glide.id == f->sid && (!glide || ui->glide.frame + 1 != ui->frame ||
+        ui->glide.position != st->sy || ui->glide.typed != ui->typed_seq)) ui->glide.id = 0;
     if (ui->scroll_target == f->sid && (ui->scroll_dy != 0 || ui->scroll_dx != 0)) {
         float dy = ui->scroll_dy, dx = ui->scroll_dx;
         if (f->shift && dx == 0) { dx = dy; dy = 0; }
-        st->sy -= (double)dy * f->lh * 3;
+        double delta = -(double)dy * f->lh * 3;
+        if (dy && glide && !ui->precise_wheel) {
+            if (ui->glide.id != f->sid || (ui->glide.target - st->sy) * delta < 0) {
+                ui->glide.target = st->sy;
+                ui->glide.speed = 0;
+            }
+            ui->glide.id = f->sid;
+            ui->glide.typed = ui->typed_seq;
+            ui->glide.target += delta;
+        } else {
+            if (ui->glide.id == f->sid) ui->glide.id = 0;
+            st->sy += delta;
+        }
         st->sx -= (double)dx * 44;
         st->last_activity = ui->time;
         ui->scroll_dy = ui->scroll_dx = 0;   /* consumed */
+    }
+    if (ui->glide.id == f->sid) {
+        ui->glide.target = CUI_CLAMP(ui->glide.target, 0.0, f->max_sy);
+        st->sy = cui__glide_step(ui, st->sy, ui->glide.target, &ui->glide.speed);
+        ui->glide.position = st->sy;
+        ui->glide.frame = ui->frame;
+        if (st->sy == ui->glide.target) ui->glide.id = 0;
     }
 }
 

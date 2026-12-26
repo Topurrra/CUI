@@ -1728,6 +1728,7 @@ typedef struct { int64_t row; int col; } cui__vt_pos;      /* row counted from t
 typedef struct {
     int off;                          /* rows scrolled back from the live screen */
     bool selecting, has_sel, init;
+    float wheel_rows;                 /* retain sub-row input in local history only */
     cui__vt_pos a, b;
     float press_x, press_y;
     uint64_t seen_total;
@@ -2687,6 +2688,9 @@ static cui_vt_result cui__vt_view_body(cui_ctx *ui, const char *id_str, cui_vt *
     bool grab = can_grab && (!mshift || st->btn_down != 0);
     cui__vt_geom geom = { pr, padx, pady, cw, lh };
     /* wheel */
+    if (!ui->smooth_motion || v->cur || grab || !in.hovered || ui->mdown[0] ||
+        cui_key_pressed(ui, CUI_KEY_HOME) || cui_key_pressed(ui, CUI_KEY_END) || ui->text_in_len)
+        st->wheel_rows = 0;
     if (ui->scroll_target == wid && ui->scroll_dy != 0 && grab) {
         float d = ui->scroll_dy;
         int k = CUI_CLAMP((int)lroundf(fabsf(d)), 1, 8), col, row;      /* one report per notch */
@@ -2698,7 +2702,13 @@ static cui_vt_result cui__vt_view_body(cui_ctx *ui, const char *id_str, cui_vt *
         ui->scroll_dy = 0;
     } else if (ui->scroll_target == wid && ui->scroll_dy != 0) {
         float d = ui->scroll_dy;
-        if (v->cur == 0) st->off = CUI_CLAMP(st->off + (int)lroundf(d * 3), 0, v->sb_count);
+        if (v->cur == 0) {
+            float rows = d * 3 + st->wheel_rows;
+            int whole = (int)lroundf(rows);
+            st->off = CUI_CLAMP(st->off + whole, 0, v->sb_count);
+            st->wheel_rows = ui->smooth_motion ? rows - (float)whole : 0;
+            if ((!st->off && st->wheel_rows < 0) || (st->off == v->sb_count && st->wheel_rows > 0)) st->wheel_rows = 0;
+        }
         else {   /* a full screen program has no scrollback: the wheel moves its cursor */
             int k = (int)lroundf(fabsf(d) * 3);
             for (int i = 0; i < k; i++) cui__vt_outs(st, d > 0 ? (v->app_cursor ? "\x1bOA" : "\x1b[A") : (v->app_cursor ? "\x1bOB" : "\x1b[B"));

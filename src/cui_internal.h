@@ -136,6 +136,7 @@ cui_id cui__make_id_at(cui_ctx *ui, const char *str, int depth);   /* cui_make_i
 /* ---- animation ---- */
 typedef struct cui_spring { float x, v; } cui_spring;
 float cui__spring(cui_ctx *ui, cui_spring *s, float target, float duration, float bounce);
+double cui__glide_step(cui_ctx *ui, double from, double to, float *speed);
 float cui__tween(cui_ctx *ui, float *x, float target, float duration);   /* exponential approach */
 #define CUI_SPRING_SMOOTH 0.40f, 0.0f
 #define CUI_SPRING_SNAPPY 0.26f, 0.12f
@@ -492,6 +493,7 @@ typedef struct cui_scroll_state {
     float content_w, content_h; /* from last layout */
     float view_w, view_h;
     float bar_t;                /* scrollbar visibility 0..1 */
+    float wheel_v;              /* wheel velocity in points/s */
     double last_activity;
     bool drag_y, drag_x;
     float drag_grab;
@@ -927,6 +929,8 @@ struct cui_ctx {
     double time;
     float dt;
     float step;                /* the step of transitions: dt, or at most one 60 Hz frame after a rest */
+    bool smooth_motion;
+    bool precise_wheel;
     bool wanted_frame;         /* the last frame asked for the next one: the time since is no rest */
     uint64_t frame;
     bool in_frame;
@@ -1033,6 +1037,14 @@ struct cui_ctx {
     char text_in[256]; int text_in_len;
     bool window_focused;
     bool input_this_frame;
+    /* A wheel can drive only one editor at a time. No allocation per document. */
+    struct {
+        double position, target;
+        uint64_t frame;
+        cui_id id;
+        unsigned typed;
+        float speed;
+    } glide;
     unsigned typed_seq;             /* bumps on every key press and text input (cui_app_unpace_answers) */
 
     /* theme */
