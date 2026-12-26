@@ -137,9 +137,10 @@ static float field_caret(bool bidi, const char *text, int key) {
 static void test_field(void) {
     float off_home = field_caret(false, HE, CUI_KEY_HOME), off_end = field_caret(false, HE, CUI_KEY_END);
     float on_home = field_caret(true, HE, CUI_KEY_HOME), on_end = field_caret(true, HE, CUI_KEY_END);
-    CHECK(off_home < off_end);    /* the old way: logical order drawn left to right */
-    CHECK(on_home > on_end);      /* reading order: the start is at the right */
-    CHECK(CLOSE(on_end, off_home));
+    CHECK(off_home > off_end);    /* the default field model anchors Hebrew at the right edge */
+    CHECK(on_home > on_end);      /* the opt-in path keeps the text at the left, in reading order */
+    CHECK(off_end > on_home);
+    CHECK(CLOSE(on_end, field_caret(false, "hello", CUI_KEY_HOME)));
     /* Latin is the same either way */
     CHECK(field_caret(true, "hello", CUI_KEY_END) == field_caret(false, "hello", CUI_KEY_END));
 }
