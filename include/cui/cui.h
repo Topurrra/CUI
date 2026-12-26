@@ -55,9 +55,9 @@ extern "C" {
 #endif
 
 #define CUI_VERSION_MAJOR 1
-#define CUI_VERSION_MINOR 5
+#define CUI_VERSION_MINOR 6
 #define CUI_VERSION_PATCH 0
-#define CUI_VERSION_STRING "1.5.0"
+#define CUI_VERSION_STRING "1.6.0"
 
 #ifndef CUI_API
 #  if defined(_WIN32) && defined(CUI_SHARED) && defined(CUI_BUILDING)
@@ -192,6 +192,7 @@ typedef struct cui_ctx_desc {
     bool no_default_fonts;            /* skip the embedded Inter/Geist/Lucide fonts */
     cui_direction direction;
     cui_dark_style dark_style;        /* the dark theme's style from the first frame (default gray) */
+    bool load_system_cjk;             /* load the system's CJK font as a fallback; see cui_font_add_system_fallback */
 } cui_ctx_desc;
 
 CUI_API cui_ctx *cui_create(const cui_ctx_desc *desc);
@@ -315,8 +316,10 @@ typedef enum cui_cursor {
  * points, then register again. Legacy replay retains existing text-size limits.
  * The caller owns queue limits and error policy.
  * Key events preserve each call, including repeated down and modifier-only
- * CUI_KEY_NONE events. Touch events (cui_input_touch and cui_input_touch_move)
- * also pass through this interface as CUI_INPUT_TOUCH and CUI_INPUT_TOUCH_MOVE.
+ * CUI_KEY_NONE events. Text events hold no ASCII control characters: Enter, Tab,
+ * Backspace, Escape and Delete arrive as keys only. Touch events
+ * (cui_input_touch and cui_input_touch_move) also pass through this interface
+ * as CUI_INPUT_TOUCH and CUI_INPUT_TOUCH_MOVE.
  * File drops are not intercepted by this interface. */
 typedef enum cui_input_event_kind {
     CUI_INPUT_MOUSE_MOVE, CUI_INPUT_MOUSE_BUTTON, CUI_INPUT_MOUSE_LEAVE,
@@ -362,7 +365,7 @@ CUI_API void cui_input_mouse_button(cui_ctx *ui, cui_mouse_button button, bool d
 CUI_API void cui_input_mouse_leave(cui_ctx *ui);
 CUI_API void cui_input_scroll(cui_ctx *ui, float dx, float dy);  /* in lines; +dy scrolls up */
 CUI_API void cui_input_key(cui_ctx *ui, cui_key key, bool down, int mods);
-CUI_API void cui_input_text(cui_ctx *ui, const char *utf8);
+CUI_API void cui_input_text(cui_ctx *ui, const char *utf8);  /* ASCII control characters are left out; send their keys */
 CUI_API void cui_input_focus(cui_ctx *ui, bool window_focused);
 
 /* Raw multi-touch, for apps and touch-first components. Fingers are numbered
@@ -547,8 +550,9 @@ CUI_API cui_color cui_color_of(cui_ctx *ui, cui_color c);   /* resolves tokens *
  *     cui_set_strings(ui, &es);
  *
  * Used by the date picker, date range picker, month and week calendars, gantt,
- * calendar heatmap and file browser. A component's own option (such as the
- * month calendar's month_names) wins over the table. */
+ * calendar heatmap, file browser, schedule picker, time histogram, uptime bars,
+ * and trace/flame clock rulers. A component's own option (such as the month
+ * calendar's month_names) wins over the table. */
 typedef struct cui_strings {
     const char *month[12];          /* "January" ... */
     const char *month_short[12];    /* "Jan" ... */
@@ -556,6 +560,7 @@ typedef struct cui_strings {
     const char *weekday_short[7];   /* "Mon" ... */
     const char *weekday_min[7];     /* "Mo" ... */
     const char *today;              /* "Today" */
+    bool day_first;                 /* true: day before month ("15 Nov", "15 Nov 2025"); false (default): month first ("Nov 15", "Nov 15, 2025") */
 } cui_strings;
 CUI_API void cui_set_strings(cui_ctx *ui, const cui_strings *strings);
 CUI_API const cui_strings *cui_get_strings(cui_ctx *ui);   /* what was set, or NULL */
@@ -664,6 +669,20 @@ CUI_API void cui_input_use_bidi(cui_ctx *ui, bool on);
  * the caret. */
 #define CUI_INPUT_PARAGRAPHS 1
 CUI_API void cui_input_use_paragraphs(cui_ctx *ui, bool on);
+/* Load the CJK font the system has and make it a fallback of the body, medium,
+ * display and mono roles, so Chinese, Japanese and Korean text draws without the
+ * app loading a face of its own. Faces are probed in a fixed order (Microsoft
+ * YaHei, SimHei, SimSun under %WINDIR%\Fonts on Windows; PingFang, STHeiti,
+ * Arial Unicode on macOS; Noto Sans CJK, WenQuanYi and AR PL UMing on Linux),
+ * and the first one found wins. Returns the font, or -1 when the system has none,
+ * in which case nothing is loaded. Off by default, because the face takes as much
+ * memory as its file (17 to 20 MB) and reading it adds up to about 10 ms to startup,
+ * which an app without CJK text should not pay; cui_ctx_desc.load_system_cjk calls
+ * this when the context is made. Each call loads the face again: call it once.
+ * It falls back from the roles as they are when it runs, so a context made with
+ * no_default_fonts (or a CUI_NO_DEFAULT_FONTS build) loads nothing: set your own
+ * role with cui_font_set_role first and call this afterwards. */
+CUI_API cui_font cui_font_add_system_fallback(cui_ctx *ui);
 
 typedef struct cui_text_metrics { float width, height, ascent, descent, line_height; } cui_text_metrics;
 /* CUI_TEXT_SHAPING optionally shapes static RTL lines; see docs/integration.md.
@@ -1048,7 +1067,14 @@ CUI_API bool cui_color_picker(cui_ctx *ui, const char *id, cui_color *value);
 /* ------------------------------------------------------------------------ */
 
 typedef enum cui_tabs_variant { CUI_TABS_UNDERLINE = 0, CUI_TABS_PILL } cui_tabs_variant;
-typedef struct cui_tabs_opts { int _; cui_tabs_variant variant; const char *const *icons; bool full_width; } cui_tabs_opts;
+typedef struct cui_tabs_opts {
+    int _;
+    cui_tabs_variant variant;
+    const char *const *icons;
+    bool full_width;
+    const char *const *badges; /* optional text badges after each label (`NULL` or empty entries are omitted) */
+    cui_control_size size;     /* CUI_SIZE_MD (default), CUI_SIZE_SM, or CUI_SIZE_LG */
+} cui_tabs_opts;
 CUI_API bool cui_tabs_ex(cui_ctx *ui, const char *id, const char *const *items, int count, int *index, const cui_tabs_opts *opts);
 
 /* Sidebar navigation item with a gliding selection highlight shared by all
@@ -1561,7 +1587,9 @@ CUI_API void cui_table_reveal_row(cui_ctx *ui, int row);
  * selected. It takes no row number, so cui_table_reveal_row counts only
  * cui_table_row calls, and the stripes start again after it. Add the group's
  * rows only while *open is true, sorted as you like. Returns true on the frame
- * *open changes. */
+ * *open changes. The keys it acts on are taken: cui_key_pressed reports Left,
+ * Right, Enter and Space as not pressed after it, also when *open was already
+ * as asked. Ctrl, Alt and Super chords neither fold it nor are taken. */
 typedef struct cui_table_group_row_opts {
     int _;
     bool disabled;             /* cannot be toggled or focused; the chevron is dimmed */
@@ -1666,6 +1694,9 @@ CUI_API void cui_image_update(cui_ctx *ui, cui_texture tex, int x, int y, int w,
  * being built already shows the new pixels (cui_image_update there costs a second, useless frame). */
 CUI_API void cui_image_update_quiet(cui_ctx *ui, cui_texture tex, int x, int y, int w, int h, const void *rgba, int stride);
 CUI_API cui_texture cui_image_load(cui_ctx *ui, const char *path, int *w, int *h);   /* UTF-8 path, PNG/JPEG via stb_image */
+/* The same from the bytes of an image file in memory, such as one that came over the network.
+ * Reads the formats cui_image_load does and keeps nothing of data after it returns. */
+CUI_API cui_texture cui_image_load_memory(cui_ctx *ui, const void *data, size_t size, int *w, int *h);
 CUI_API void cui_image_destroy(cui_ctx *ui, cui_texture tex);
 typedef struct cui_image_opts {
     int _;
@@ -3721,6 +3752,7 @@ typedef struct cui_model_picker_opts {
     bool ghost;                /* no border or fill on the button until hovered, for use inside another control */
     cui_placement placement;
 } cui_model_picker_opts;
+/* Enter selects the highlighted model only while the menu is open and enabled. */
 CUI_API bool cui_model_picker_ex(cui_ctx *ui, const char *id, const cui_model *models, int count, int *selected, const cui_model_picker_opts *opts);
 
 /* Chat composer: a growing text area with attachments, a model picker and a
@@ -4005,7 +4037,8 @@ CUI_API int cui_gantt_ex(cui_ctx *ui, const char *id, cui_gantt_task *tasks, int
 /* ------------------------------------------------------------------------ */
 
 /* Hover card: rich content that appears when the pointer rests on the
- * previous component, and stays while the pointer is over either. */
+ * previous component, and stays while the pointer is over either.
+ * Holding the left mouse button defers opening until release. */
 typedef struct cui_hover_card_opts {
     int _;
     cui_placement placement;
@@ -4139,7 +4172,9 @@ CUI_API void cui_veil_end(cui_ctx *ui);
 /* ------------------------------------------------------------------------ */
 
 /* Multi-select: a field with chips for the chosen items and a list with
- * checkboxes (and search). selected[i] is true for chosen items. */
+ * checkboxes (and search). selected[i] is true for chosen items.
+ * With search focus, plain Space edits the query. Modified Space remains available to shortcuts.
+ * Enter toggles the highlighted match. Filtering picks the first match if the highlight is invalid. */
 typedef struct cui_multi_select_opts {
     int _;
     const char *label;
@@ -4149,6 +4184,7 @@ typedef struct cui_multi_select_opts {
     int max_chips;             /* chips before "+N", default 3 */
     cui_size width;
 } cui_multi_select_opts;
+/* A disabled or closing list ignores Enter and Space. */
 CUI_API bool cui_multi_select_ex(cui_ctx *ui, const char *id, const char *const *items, int count, bool *selected, const cui_multi_select_opts *opts);
 
 /* Date ranges. A zero start means nothing is chosen. */
@@ -5751,12 +5787,16 @@ typedef struct cui_flame_opts {
     double min_range;          /* deepest zoom in seconds, default 1e-8 */
     const cui_color *colors;   /* span colors, theme tokens or RGBA, read during the call; `NULL`: the six series colors */
     int color_count;           /* number of `colors`; 0 or less: the six series colors */
+    double clock_epoch;        /* nonzero: span time 0 is this Unix time and the ruler reads the local clock, as the trace viewer's */
+    bool utc;                  /* with `clock_epoch`: the ruler reads UTC instead of local time */
 } cui_flame_opts;
 typedef struct cui_flame_result {
     bool selection_changed;    /* *selected changed (click or keys) */
     bool view_changed;         /* *view changed (zoom, pan, fit, animation) */
     int hovered;               /* span under the pointer, or -1 */
     int zoomed;                /* span zoomed to this frame (double-click, Enter), or -1 */
+    bool has_hover_time;       /* the pointer is over the graph, ruler included, and not panning: */
+    double hover_time;         /* the time under it, in span time like `view.start`; 0 otherwise */
 } cui_flame_result;
 /* selected: index into spans, -1 for none (may be NULL). */
 CUI_API cui_flame_result cui_flame_graph_ex(cui_ctx *ui, const char *id, const cui_flame_span *spans, int count,
@@ -6528,9 +6568,18 @@ typedef struct cui_graph_node {
     const char *detail;        /* smaller second line under the label, e.g. the node's kind; `NULL` for none */
     cui_tone tone;
 } cui_graph_node;
+typedef enum cui_graph_edge_style {
+    CUI_GRAPH_EDGE_SOLID = 0,
+    CUI_GRAPH_EDGE_DASHED,
+    CUI_GRAPH_EDGE_DOTTED
+} cui_graph_edge_style;
 typedef struct cui_graph_edge {
-    int from;                  /* index of the node the arrow starts at */
-    int to;                    /* index of the node the arrow points to */
+    int from;                   /* index of the node the arrow starts at */
+    int to;                     /* index of the node the arrow points to */
+    float weight;               /* stroke width multiplier; 0: 1.0, positive clamped to 0.5..4.0 */
+    const char *label;          /* optional short label drawn in a pill at the edge's midpoint; `NULL` for none */
+    cui_graph_edge_style style; /* CUI_GRAPH_EDGE_SOLID (0), CUI_GRAPH_EDGE_DASHED, or CUI_GRAPH_EDGE_DOTTED */
+    cui_tone tone;              /* optional edge color; CUI_TONE_NEUTRAL (0): theme border / emphasis color */
 } cui_graph_edge;
 typedef struct cui_graph_opts {
     int _;
@@ -6633,12 +6682,19 @@ typedef struct cui_trace_opts {
     int link_count;                  /* number of `links` */
     const cui_color *colors;         /* span colors, as in cui_flame_opts; `NULL`: the six series colors */
     int color_count;                 /* number of `colors`; 0 or less: the six series colors */
+    double clock_epoch;              /* nonzero: span time 0 is this Unix time (seconds) and the ruler reads the local clock -
+                                        "14:00", "Sat, Nov 15" - on whole clock steps, where it counts durations otherwise */
+    bool utc;                        /* with `clock_epoch`: the ruler reads UTC instead of local time */
+    float gutter_width;              /* lane-name column width in points; 0: 150 (96 below 560 wide), clamped to leave room for the plot */
 } cui_trace_opts;
 typedef struct cui_trace_result {
     bool selection_changed;    /* `*selected` changed this frame (click or keys) */
     bool view_changed;         /* time range, scroll position, or measurement in `*view` changed */
     int hovered;               /* span under the pointer, or -1 */
     int hovered_link;          /* link under the pointer (when no span is), or -1 */
+    int hovered_track;         /* lane under the pointer (gutter or plot), or -1 */
+    bool has_hover_time;       /* the pointer is over the rows, markers or ruler (not the lane names) and not panning: */
+    double hover_time;         /* the time under it, in span time like `view.start`; 0 otherwise */
 } cui_trace_result;
 CUI_API cui_trace_result cui_trace_view_ex(cui_ctx *ui, const char *id, cui_trace_track *tracks, int track_count,
                                            const cui_trace_span *spans, int span_count, cui_trace_view *view, int *selected, const cui_trace_opts *opts);
@@ -6656,11 +6712,14 @@ CUI_API cui_rect cui_trace_span_rect(cui_ctx *ui, cui_id trace, const cui_trace_
 /* ---- Regular expressions and the regex tester ---- */
 
 /* A backtracking engine for the common syntax: literals and escapes, . [] [^]
- * with ranges, \d \w \s \D \W \S, \b \B, ^ $, groups ( ), (?: ) and
- * (?<name> ), | and the quantifiers * + ? {n} {n,} {n,m}, each with a lazy ?.
- * Lookaround and backreferences are not supported. cui_regex_search finds the
- * first match at or after `from` and returns 1, 0 for none, -1 for an invalid
- * pattern and -2 when matching would take too long (*error says why). */
+ * with ranges ([\b] is a backspace), \d \w \s \D \W \S, \b \B, ^ $, groups
+ * ( ), (?: ), (?<name> ) and (?P<name> ) nested up to 63 deep, | and the
+ * quantifiers * + ? {n} {n,} {n,m}, each with a lazy ?, on up to 128 groups
+ * in a pattern (a repeated character or class does not count). Lookaround and
+ * backreferences are not supported. cui_regex_search finds the first match at
+ * or after `from` and returns 1, 0 for none, -1 for an invalid pattern and -2
+ * when matching would take too long, with a budget that grows with the text
+ * searched (*error says why). */
 #define CUI_REGEX_GROUPS 10
 enum { CUI_REGEX_ICASE = 1, CUI_REGEX_MULTILINE = 2, CUI_REGEX_DOTALL = 4 };
 typedef struct cui_regex_match {
@@ -7410,6 +7469,18 @@ typedef struct cui_draw_group {
     cui_rect clip;                     /* pixels on screen: what the group may cover */
 } cui_draw_group;
 
+/* Optional hint describing a vertical scroll area that moved by whole pixels
+ * since the previous frame. Valid until the next cui_begin_frame. Renderers
+ * may ignore hints and draw `commands` normally; an incremental renderer must
+ * validate the hint before shifting pixels. */
+typedef struct cui_scroll_blit {
+    cui_id id;
+    int x0, y0, x1, y1;         /* half-open [x0, x1) x [y0, y1) clipped viewport, framebuffer pixels */
+    int dy_px;                  /* new_scroll_y - old_scroll_y in framebuffer pixels (positive shifts content up) */
+    int scroll_y_px;            /* current vertical scroll offset in framebuffer pixels */
+    int cmd_first, cmd_last;    /* half-open [cmd_first, cmd_last) range in commands (cmd_last is exclusive) */
+} cui_scroll_blit;
+
 typedef struct cui_draw_data {
     const cui_vertex *vertices;
     int vertex_count;
@@ -7423,6 +7494,8 @@ typedef struct cui_draw_data {
     const cui_draw_group *groups;   /* cui_set_layer_cache: the groups this frame (none without it) */
     int group_count;
     unsigned layer_flags;           /* cui_set_layer_cache_flags (CUI_LAYER_SNAP...), 0 without */
+    const cui_scroll_blit *scroll_blits;
+    int scroll_blit_count;
 } cui_draw_data;
 
 /* Valid after cui_end_frame until the next cui_begin_frame. */

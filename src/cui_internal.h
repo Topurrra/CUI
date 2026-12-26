@@ -287,10 +287,14 @@ typedef struct cui__group {
     cui_rect clip;              /* screen pixels */
 } cui__group;
 
+enum { CUI__MAX_SCROLL_BLITS = 4 };
+#define CUI__SCROLLBAR_ZONE 12.0f
+
 typedef struct cui_draw_list {
     cui_vertex *vtx; int vtx_count, vtx_cap;
     uint32_t *idx; int idx_count, idx_cap;
     cui_draw_cmd *cmd; int cmd_count, cmd_cap;
+    cui_scroll_blit scroll_blits[CUI__MAX_SCROLL_BLITS]; int scroll_blit_count;
     cui_rect clip_stack[64]; int clip_depth;
     int clip_overflow;   /* pushes past the stack's capacity: their pops must not pop a parent */
     cui_xform xform_stack[32]; int xform_depth;
@@ -314,6 +318,7 @@ typedef struct cui_draw_list {
 } cui_draw_list;
 
 void cui__draw_reset(cui_ctx *ui);
+int cui__draw_split(cui_ctx *ui);
 void cui__push_xform(cui_ctx *ui, float scale, float ox, float oy, float alpha, float tx, float ty);
 void cui__pop_xform(cui_ctx *ui);
 /* The transform vertices are drawn with now (in a group: from the group's origin). */
@@ -336,6 +341,11 @@ void cui__draw_sheen(cui_ctx *ui, cui_rect r, cui_corners rad, float k);
 void cui__draw_spinner(cui_ctx *ui, cui_vec2 center, float radius, float thickness, cui_color c);
 void cui__draw_focus_ring(cui_ctx *ui, cui_rect r, cui_corners radius, float alpha);
 void cui__draw_elevation(cui_ctx *ui, cui_rect r, cui_corners radius, cui_elevation e, float alpha);
+/* Dashes, or dots, along a polyline of at most CUI__DASH_PTS points, the pattern sized by the
+ * thickness th; pieces outside clip are skipped. phase, when not NULL, carries the pattern on
+ * from one polyline to the next (the board's lines, the dependency graph's edges). */
+#define CUI__DASH_PTS 64
+void cui__draw_dashes(cui_ctx *ui, const cui_vec2 *p, int n, float th, cui_color c, bool dots, cui_rect clip, float *phase);
 /* Raw triangles with per vertex colors (points). */
 typedef struct cui_cvert { float x, y; cui_color c; } cui_cvert;
 void cui__draw_triangles(cui_ctx *ui, const cui_cvert *v, int nv, const uint32_t *idx, int ni);
@@ -438,6 +448,7 @@ typedef struct cui_node {
     float opacity;
     float scale;              /* transform around center, 1 = none */
     float tx, ty;             /* translation */
+    float move_x, move_y;     /* moves the node from where its parent placed it; unlike tx and ty, its rectangle and its children's move too */
 
     /* custom paint */
     cui__paint_fn paint;
@@ -493,6 +504,9 @@ typedef struct cui_scroll_state {
     int vl_anchor;              /* cui_vlist (cui_vlist.c): node index + 1 of the row whose place this frame's layout
                                    keeps, 0: none (every other scroll area); used once, by cui__scroll_resolve */
     float vl_off, vl_frac;      /* the view's top is vl_off + vl_frac * (the row's height) below that row's top */
+    float prev_scroll_x, prev_scroll_y;
+    cui_rect prev_rect;
+    bool has_prev;
 } cui_scroll_state;
 
 int cui__node_new(cui_ctx *ui, cui_id id);
@@ -1171,6 +1185,9 @@ const char *cui__weekday_name(cui_ctx *ui, int d);    /* d 0..6, Monday first */
 const char *cui__weekday_short(cui_ctx *ui, int d);   /* "Mon" */
 const char *cui__weekday_min(cui_ctx *ui, int d);     /* "Mo" */
 const char *cui__today_text(cui_ctx *ui);
+bool cui__day_first(cui_ctx *ui);                                      /* true when cui_strings.day_first is set */
+const char *cui__date_md(cui_ctx *ui, int month0, int day);            /* "Nov 15" or "15 Nov" */
+const char *cui__date_mdy(cui_ctx *ui, int month0, int day, int year); /* "Nov 15, 2025" or "15 Nov 2025" */
 const char *cui__size_text(cui_ctx *ui, double bytes);   /* "4.2 KB" */
 const char *cui__mmss(cui_ctx *ui, float seconds);        /* a play time, "3:07"; negative reads as 0 */
 int cui__utc_offset(int64_t t);                           /* minutes east of UTC of the local zone at t */
@@ -1256,6 +1273,8 @@ void cui__draw_hdash(cui_ctx *ui, float x0, float x1, float y, float dash, float
  * enough for every label in view, and cui__fl_tick_x where tick q is drawn. */
 double cui__fl_step(double raw);
 double cui__fl_ruler_step(cui_ctx *ui, float pw, double t0, double t1, double origin);
+const char *cui__fl_clock_tick(cui_ctx *ui, double t, double step, bool utc);   /* a tick at Unix time t on the clock */
+bool cui__fl_clock_origin(double origin, double epoch, bool utc, double *out);  /* the midnight before origin, in view time */
 float cui__fl_tick_x(float px0, double k, double t0, double origin, double q, double step);
 const char *cui__fl_tick(cui_ctx *ui, double t, double step);
 const char *cui__fl_dur(cui_ctx *ui, double s);

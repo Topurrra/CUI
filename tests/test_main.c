@@ -1487,6 +1487,63 @@ static void test_image_update(void) {
     cui_sw_destroy(sw);
 }
 
+/* Reads the file at path into out. Returns how many bytes, 0 when it doesn't fit or can't be read. */
+static size_t file_bytes(const char *path, uint8_t *out, size_t cap) {
+    FILE *f = fopen(path, "rb");
+    size_t n = f ? fread(out, 1, cap, f) : 0;
+    bool whole = f && feof(f);
+    if (f) fclose(f);
+    return whole ? n : 0;
+}
+
+static void test_image_load_memory(void) {
+    printf("image: load from the bytes of a PNG file\n");
+    /* red and green above blue and a white pixel half transparent */
+    const uint8_t px[2 * 2 * 4] = { 255,0,0,255, 0,255,0,255, 0,0,255,255, 255,255,255,128 };
+    const char path[] = "cui-image-memory-fixture.png";
+    uint8_t file[1024];
+    CHECK(cui_write_png(path, px, 2, 2, 8));
+    size_t size = file_bytes(path, file, sizeof file);
+    CHECK(size > 8);
+    cui_sw_renderer *sw = cui_sw_create();
+    cui_ctx *ui = cui_create(&(cui_ctx_desc){ .renderer = cui_sw_iface(sw) });
+    cui_set_viewport(ui, 2, 2, 1);
+    cui_texture from_path = cui_image_load(ui, path, NULL, NULL);
+    remove(path);
+    int w = -1, h = -1;
+    cui_texture tex = cui_image_load_memory(ui, file, size, &w, &h);
+#ifndef CUI_TEST_IMAGE_DECODER
+    printf("  built without an image decoder: both loads return 0\n");
+    CHECK(from_path == 0 && tex == 0);
+#else
+    {
+        CHECK(from_path != 0);
+        if (from_path) cui_image_destroy(ui, from_path);
+        CHECK(tex != 0 && w == 2 && h == 2);
+        uint8_t fb[sizeof px];
+        for (int i = 0; i < 3; i++) {
+            cui_begin_frame(ui, 1.0f / 60.0f);
+            cui_image(ui, tex, .width = CUI_PX(2), .height = CUI_PX(2));
+            cui_end_frame(ui);
+        }
+        memset(fb, 0, sizeof fb);
+        cui_sw_render(sw, cui_get_draw_data(ui), fb, 2, 2, 8, CUI_SW_RGBA);
+        CHECK(memcmp(fb, px, 12) == 0);   /* the three opaque pixels, exactly */
+        CHECK(fb[15] > 0);                /* and the half transparent one is drawn */
+        if (tex) cui_image_destroy(ui, tex);
+    }
+#endif
+    /* what isn't an image, or isn't all there, makes no texture and leaves w and h alone */
+    w = h = -1;
+    CHECK(cui_image_load_memory(ui, "not an image", 12, &w, &h) == 0);
+    CHECK(cui_image_load_memory(ui, file, 0, &w, &h) == 0);
+    CHECK(cui_image_load_memory(ui, NULL, size, &w, &h) == 0);
+    CHECK(cui_image_load_memory(ui, file, size / 2, &w, &h) == 0);
+    CHECK(w == -1 && h == -1);
+    cui_destroy(ui);
+    cui_sw_destroy(sw);
+}
+
 typedef struct frame_alloc_canvas_data {
     const char *label;
     int *saw_match;
@@ -2724,6 +2781,117 @@ static void test_date_math(void) {
 }
 
 typedef struct {
+    bool disabled, selected[2], changed;
+    int model, flags;
+    char draft[32];
+    cui_id anchor;
+    int depth;
+} picker_keys;
+
+static void build_multi_keys(cui_ctx *ui, void *user) {
+    picker_keys *s = user;
+    static const char *items[] = { "Alpha", "Beta Test" };
+    for (int i = 0; i < s->depth; ++i) cui_push_disabled(ui, false);
+    cui_push_disabled(ui, s->disabled);
+    s->changed = cui_multi_select(ui, "multi", items, 2, s->selected, .searchable = false);
+    cui_pop_disabled(ui);
+    for (int i = 0; i < s->depth; ++i) cui_pop_disabled(ui);
+    s->anchor = cui_make_id(ui, "multi");
+}
+
+/** Exercise the nested picker and the change flag the composer returns to its caller. */
+static void build_model_keys(cui_ctx *ui, void *user) {
+    picker_keys *s = user;
+    static const cui_model models[] = { { .name = "First" }, { .name = "Second" } };
+    for (int i = 0; i < s->depth; ++i) cui_push_disabled(ui, false);
+    cui_push_disabled(ui, s->disabled);
+    s->flags = cui_chat_composer(ui, "chat", s->draft, sizeof s->draft,
+                                 .models = models, .model_count = 2, .model = &s->model);
+    cui_pop_disabled(ui);
+    for (int i = 0; i < s->depth; ++i) cui_pop_disabled(ui);
+    cui_push_id(ui, "chat");
+    s->anchor = cui_make_id(ui, "model");
+    cui_pop_id(ui);
+}
+
+/** Settle the opening animation so a closing frame still builds the rows. */
+static void open_picker_keys(cui_ctx *ui, build_fn build, picker_keys *s, cui_key opener) {
+    cui_set_reduced_motion(ui, false);
+    run(ui, build, s, 2);
+    cui_focus_id(ui, s->anchor);
+    run(ui, build, s, 2);
+    CHECK(cui_focused_id(ui) == s->anchor);
+    key(ui, build, s, opener, 0);
+    run(ui, build, s, 30);
+}
+
+/** Space still toggles without a search field. Escape leaves fading rows inert. */
+static void test_multi_closing_keys(cui_key activation, int depth) {
+    cui_ctx *ui = new_ctx();
+    picker_keys s = { .depth = depth };
+    open_picker_keys(ui, build_multi_keys, &s, CUI_KEY_SPACE);
+    key(ui, build_multi_keys, &s, CUI_KEY_DOWN, 0);
+    key(ui, build_multi_keys, &s, CUI_KEY_SPACE, 0);
+    CHECK(s.changed && s.selected[0]);
+    key(ui, build_multi_keys, &s, CUI_KEY_ESCAPE, 0);
+    cui_focus_id(ui, 0);
+    key(ui, build_multi_keys, &s, activation, 0);
+    CHECK(!s.changed && s.selected[0]);
+    cui_destroy(ui);
+}
+
+/** Shift+Tab from the trigger reaches the last focusable control, past any chip buttons. */
+static void test_multi_header_keys(cui_key activation, bool all, bool dismiss) {
+    cui_ctx *ui = new_ctx();
+    picker_keys s = { .selected = { all, all }, .depth = 31 };
+    open_picker_keys(ui, build_multi_keys, &s, CUI_KEY_ENTER);
+    key(ui, build_multi_keys, &s, CUI_KEY_TAB, CUI_MOD_SHIFT);
+    cui_id header = cui_focused_id(ui);
+    CHECK(header && header != s.anchor);
+    if (dismiss) key(ui, build_multi_keys, &s, CUI_KEY_ESCAPE, 0);
+    CHECK(!s.changed && s.selected[0] == all && s.selected[1] == all);
+    key(ui, build_multi_keys, &s, activation, 0);
+    if (dismiss) {
+        CHECK(!s.changed && s.selected[0] == all && s.selected[1] == all);
+    } else {
+        CHECK(s.changed && s.selected[0] != all && s.selected[1] != all);
+    }
+    cui_destroy(ui);
+}
+
+/** A disabled list keeps its selection even when the highlighted row is still visible. */
+static void test_multi_disabled_keys(void) {
+    cui_ctx *ui = new_ctx();
+    picker_keys s = { 0 };
+    open_picker_keys(ui, build_multi_keys, &s, CUI_KEY_ENTER);
+    key(ui, build_multi_keys, &s, CUI_KEY_DOWN, 0);
+    s.disabled = true;
+    key(ui, build_multi_keys, &s, CUI_KEY_ENTER, 0);
+    CHECK(!s.changed && !s.selected[0]);
+    cui_destroy(ui);
+}
+
+/** Compare a live model menu with the same highlight during dismissal or disablement. */
+static void test_model_keys(bool dismiss, bool disable, int depth) {
+    cui_ctx *ui = new_ctx();
+    picker_keys s = { .model = 1, .depth = depth };
+    open_picker_keys(ui, build_model_keys, &s, CUI_KEY_SPACE);
+    key(ui, build_model_keys, &s, CUI_KEY_DOWN, 0);
+    if (dismiss) {
+        key(ui, build_model_keys, &s, CUI_KEY_ESCAPE, 0);
+        cui_focus_id(ui, 0);
+    }
+    s.disabled = disable;
+    key(ui, build_model_keys, &s, CUI_KEY_ENTER, 0);
+    if (dismiss || disable) {
+        CHECK(s.model == 1 && !(s.flags & CUI_COMPOSER_MODEL));
+    } else {
+        CHECK(s.model == 0 && (s.flags & CUI_COMPOSER_MODEL));
+    }
+    cui_destroy(ui);
+}
+
+typedef struct {
     bool sel[4]; cui_date_range range; int wheel; float ruler; int dh, dm; int dropped; int drop_click;
     cui_id ms_id, cal_id, wheel_id, ruler_id, dial_id, drop_id, sig_id;
 } pick_ctx;
@@ -2754,6 +2922,116 @@ static void build_pickers(cui_ctx *ui, void *u) {
 }
 static void build_pickers_root(cui_ctx *ui, void *u) {
     cui_row(ui, .width = CUI_FILL, .height = CUI_FILL, .align = CUI_ALIGN_START) { build_pickers(ui, u); }
+}
+
+typedef struct {
+    bool selected[2], changed;
+    cui_id anchor;
+    char other[16];
+    bool shortcut;
+} search_keys;
+
+/** Only the second label survives a space in the query. */
+static void build_search_keys(cui_ctx *ui, void *user) {
+    search_keys *s = user;
+    static const char *items[] = { "Alpha", "Beta Test" };
+    s->changed = cui_multi_select(ui, "multi", items, 2, s->selected, .searchable = true);
+    s->shortcut = cui_shortcut(ui, CUI_MOD_CTRL, CUI_KEY_SPACE);
+    cui_input(ui, "other", s->other, sizeof s->other, .placeholder = "Other");
+    s->anchor = cui_make_id(ui, "multi");
+}
+
+/** Space edits the query. Enter toggles the first remaining match. */
+static void test_multi_search_space(bool navigate) {
+    cui_ctx *ui = new_ctx();
+    search_keys s = { 0 };
+    run(ui, build_search_keys, &s, 2);
+    cui_focus_id(ui, s.anchor);
+    run(ui, build_search_keys, &s, 2);
+    CHECK(cui_focused_id(ui) == s.anchor);
+    key(ui, build_search_keys, &s, CUI_KEY_ENTER, 0);
+    run(ui, build_search_keys, &s, 2);
+    if (navigate) {
+        key(ui, build_search_keys, &s, CUI_KEY_UP, 0);
+        key(ui, build_search_keys, &s, CUI_KEY_SPACE, CUI_MOD_CTRL);
+        CHECK(s.shortcut && !s.changed && !s.selected[0] && !s.selected[1]);
+        /* Both rows contain 'a'. A valid explicit highlight must survive filtering. */
+        cui_input_text(ui, "a");
+        run(ui, build_search_keys, &s, 1);
+        key(ui, build_search_keys, &s, CUI_KEY_ENTER, 0);
+        CHECK(s.changed && !s.selected[0] && s.selected[1]);
+        key(ui, build_search_keys, &s, CUI_KEY_ENTER, 0);
+        CHECK(s.changed && !s.selected[1]);
+    }
+    cui_input_text(ui, " ");
+    key(ui, build_search_keys, &s, CUI_KEY_SPACE, 0);
+    CHECK(!s.changed && !s.selected[0] && !s.selected[1]);
+    key(ui, build_search_keys, &s, CUI_KEY_ENTER, 0);
+    CHECK(s.changed && !s.selected[0] && s.selected[1]);
+    cui_destroy(ui);
+}
+
+/** A field built later owns the pending text, so the search must still match Alpha. */
+static void test_multi_pending_focus(void) {
+    cui_ctx *ui = new_ctx();
+    search_keys s = { 0 };
+    run(ui, build_search_keys, &s, 2);
+    cui_vec2 at = center(rect_of(ui, s.anchor));
+    click_at(ui, build_search_keys, &s, at.x, at.y);
+    cui_id other = cui_make_id(ui, "other");
+    cui_focus_id(ui, other);
+    cui_input_text(ui, "zzz");
+    run(ui, build_search_keys, &s, 1);
+    CHECK(cui_focused_id(ui) == other && strcmp(s.other, "zzz") == 0);
+    cui_focus_id(ui, 0);
+    key(ui, build_search_keys, &s, CUI_KEY_DOWN, 0);
+    key(ui, build_search_keys, &s, CUI_KEY_ENTER, 0);
+    CHECK(s.changed && s.selected[0]);
+    cui_destroy(ui);
+}
+
+/** Clearing focus before the search appears must cancel the deferred focus transfer. */
+static void test_multi_search_focus(void) {
+    cui_ctx *ui = new_ctx();
+    search_keys s = { 0 };
+    run(ui, build_search_keys, &s, 2);
+    cui_vec2 at = center(rect_of(ui, s.anchor));
+    click_at(ui, build_search_keys, &s, at.x, at.y);
+    cui_focus_id(ui, 0);
+    run(ui, build_search_keys, &s, 1);
+    CHECK(cui_focused_id(ui) == 0);
+    cui_destroy(ui);
+}
+
+typedef struct { int index; cui_id anchor; } select_search_focus;
+
+static void build_select_search_focus(cui_ctx *ui, void *user) {
+    select_search_focus *s = user;
+    static const char *items[] = { "Alpha", "Beta" };
+    cui_select(ui, "sel", items, 2, &s->index, .searchable = true);
+    s->anchor = cui_make_id(ui, "sel");
+}
+
+/** The searchable select moves the focus to its search field the frame after it opens,
+ * unless the app moved the focus in between; on the first opening and on later ones. */
+static void test_select_search_focus(void) {
+    cui_ctx *ui = new_ctx();
+    select_search_focus s = { .index = -1 };
+    run(ui, build_select_search_focus, &s, 2);
+    cui_vec2 at = center(rect_of(ui, s.anchor));
+    for (int pass = 0; pass < 2; pass++) {
+        click_at(ui, build_select_search_focus, &s, at.x, at.y);
+        cui_focus_id(ui, 0);
+        run(ui, build_select_search_focus, &s, 1);
+        CHECK(cui_focused_id(ui) == 0);
+        key(ui, build_select_search_focus, &s, CUI_KEY_ESCAPE, 0);
+        run(ui, build_select_search_focus, &s, 2);
+    }
+    /* left alone, the search takes the keys */
+    click_at(ui, build_select_search_focus, &s, at.x, at.y);
+    run(ui, build_select_search_focus, &s, 1);
+    CHECK(cui_focused_id(ui) != 0 && cui_focused_id(ui) != s.anchor);
+    cui_destroy(ui);
 }
 
 typedef struct { bool disabled; int drops; cui_id id; } drop_target_case;
@@ -3275,6 +3553,61 @@ static void test_palette_query(void) {
     cui_destroy(ui);
 }
 
+typedef struct { cui_id anchor; bool visible; } hover_hold;
+
+/** Isolate the card's wakeup from other timers. */
+static void build_hover_hold(cui_ctx *ui, void *user) {
+    hover_hold *s = user;
+    cui_link(ui, "Details");
+    s->anchor = cui_last_id(ui);
+    s->visible = false;
+    cui_hover_card(ui, "details-card") { s->visible = true; cui_text(ui, "More"); }
+}
+
+/** Release may be the first frame with a positive time step. */
+static void test_hover_zero_start(void) {
+    cui_ctx *ui = new_ctx();
+    hover_hold s = { 0 };
+    for (int i = 0; i < 3; ++i) {
+        if (i == 2) {
+            cui_vec2 at = center(rect_of(ui, s.anchor));
+            cui_input_mouse_move(ui, at.x, at.y);
+            cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+        }
+        cui_begin_frame(ui, 0);
+        build_hover_hold(ui, &s);
+        cui_end_frame(ui);
+    }
+    CHECK(!s.visible && cui_next_wakeup(ui) < 0);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+    cui_begin_frame(ui, 0.6f);
+    build_hover_hold(ui, &s);
+    cui_end_frame(ui);
+    CHECK(s.visible);
+    cui_destroy(ui);
+}
+
+/** Holding the button past the delay must let an idle host sleep until release. */
+static void test_hover_hold(void) {
+    cui_ctx *ui = new_ctx();
+    hover_hold s = { 0 };
+    run(ui, build_hover_hold, &s, 2);
+    cui_vec2 at = center(rect_of(ui, s.anchor));
+    cui_input_mouse_move(ui, at.x, at.y);
+    run(ui, build_hover_hold, &s, 2);
+    CHECK(!s.visible && cui_next_wakeup(ui) > 0);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+    run(ui, build_hover_hold, &s, 40);
+    CHECK(!s.visible);
+    CHECK(cui_next_wakeup(ui) < 0);
+    run(ui, build_hover_hold, &s, 1);
+    CHECK(cui_next_wakeup(ui) < 0);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+    run(ui, build_hover_hold, &s, 2);
+    CHECK(s.visible);
+    cui_destroy(ui);
+}
+
 static void test_disclosure(void) {
     printf("disclosure: hover card, confirm popover, expandables, toc, banner, checklist\n");
     cui_ctx *ui = new_ctx();
@@ -3620,7 +3953,7 @@ static void build_table_focus(cui_ctx *ui, void *user) {
 typedef struct { bool plain; } plain_data_ctx;
 static void build_plain_data(cui_ctx *ui, void *user) {
     plain_data_ctx *c = user;
-    static const cui_table_column cols[] = { { "Name" }, { "Size", CUI_PX(80), CUI_TEXT_RIGHT } };
+    const cui_table_column cols[] = { { "Name" }, { "Size", CUI_PX(80), CUI_TEXT_RIGHT } };
     cui_column(ui, .pad = 20, .gap = 20, .width = CUI_FILL, .height = CUI_FILL, .bg = PLAIN_BACKDROP) {
         cui_table(ui, "files", cols, 2, .plain = c->plain) {
             for (int i = 0; i < 3; i++) {
@@ -3818,6 +4151,7 @@ typedef struct {
     bool selectable, rtl, scrolls, disabled, cell_text;
     int toggled[3];                  /* frames on which each group row returned true */
     int row_clicked;                 /* the data row whose cui_table_row returned true, or -1 */
+    int seen;                        /* frames on which a key or chord still reached the app after the table */
 } table_group_case;
 static void build_table_group(cui_ctx *ui, void *user) {
     table_group_case *c = user;
@@ -3852,6 +4186,9 @@ static void build_table_group(cui_ctx *ui, void *user) {
             if (c->reveal >= 0) cui_table_reveal_row(ui, c->reveal);
         }
     }
+    /* the app's own shortcuts, checked after the table */
+    if (cui_key_pressed(ui, CUI_KEY_LEFT) || cui_key_pressed(ui, CUI_KEY_RIGHT) ||
+        cui_key_pressed(ui, CUI_KEY_ENTER) || cui_key_pressed(ui, CUI_KEY_SPACE)) c->seen++;
 }
 static cui_rect table_group_box(cui_ctx *ui, const char *name, int i) {
     cui_push_id(ui, "grp");
@@ -3927,6 +4264,13 @@ static void test_table_group_row(void) {
     key(ui, build_table_group, &c, CUI_KEY_TAB, 0);
     cui_id first = cui_focused_id(ui);
     CHECK(first != 0);
+    c.seen = 0;
+    key(ui, build_table_group, &c, CUI_KEY_LEFT, CUI_MOD_ALT);    /* chords are the app's */
+    key(ui, build_table_group, &c, CUI_KEY_ENTER, CUI_MOD_CTRL);
+    key(ui, build_table_group, &c, CUI_KEY_SPACE, CUI_MOD_SUPER);
+    CHECK(c.open[0] && c.toggled[0] == 0);
+    CHECK(c.seen == 3);
+    c.seen = 0;
     key(ui, build_table_group, &c, CUI_KEY_LEFT, 0);
     CHECK(!c.open[0] && c.toggled[0] == 1);
     key(ui, build_table_group, &c, CUI_KEY_LEFT, 0);              /* already closed */
@@ -3939,6 +4283,7 @@ static void test_table_group_row(void) {
     CHECK(!c.open[0] && c.toggled[0] == 3);
     key(ui, build_table_group, &c, CUI_KEY_SPACE, 0);
     CHECK(c.open[0] && c.toggled[0] == 4);
+    CHECK(c.seen == 0);                                           /* the group row took all six */
     CHECK(cui_focused_id(ui) == first);
     key(ui, build_table_group, &c, CUI_KEY_TAB, 0);               /* past the rows, to the next group */
     CHECK(cui_focused_id(ui) != first && cui_focused_id(ui) != 0);
@@ -3968,8 +4313,11 @@ static void test_table_group_row(void) {
     key(ui, build_table_group, &c, CUI_KEY_TAB, 0);               /* wraps to the first group row */
     CHECK(cui_focused_id(ui) == ids[0]);
     key(ui, build_table_group, &c, CUI_KEY_TAB, 0);               /* data row 0 */
+    c.seen = 0;
     key(ui, build_table_group, &c, CUI_KEY_ENTER, 0);
     CHECK(c.row_clicked == 0 && c.open[0] && c.toggled[0] == 0);
+    key(ui, build_table_group, &c, CUI_KEY_LEFT, 0);
+    CHECK(c.seen == 2 && c.open[0]);                              /* a data row leaves its keys to the app */
     cui_destroy(ui);
 
     /* a disabled group row takes no focus and does not toggle */
@@ -5009,6 +5357,28 @@ static void test_tree_table_drag(void) {
       CHECK(cui_tree_move(m, 6, root, mv, 2, 0, CUI_TREE_DROP_AFTER) == root && m[0].first_child == 1 && m[1].next_sibling == 2 && m[0].next_sibling == -1); }
 }
 
+/** The system CJK face loads only when asked for. A context with no fonts has no role to fall
+ * back from and reads nothing; otherwise the face, when this system has one, draws an ideograph
+ * one em wide in every text role. */
+static void test_system_cjk_fallback(void) {
+    printf("system CJK fallback: only on request, for every text role\n");
+    cui_ctx *ui = cui_create(&(cui_ctx_desc){ .renderer = cui_sw_iface(g_sw), .no_default_fonts = true, .load_system_cjk = true });
+    CHECK(cui_font_add_system_fallback(ui) == -1);
+    cui_destroy(ui);
+    ui = new_ctx();
+    cui_font cjk = cui_font_add_system_fallback(ui);
+    if (cjk >= 0) {
+        static const cui_font roles[] = { CUI_FONT_BODY, CUI_FONT_MEDIUM, CUI_FONT_DISPLAY, CUI_FONT_MONO };
+        for (int i = 0; i < 4; i++) {
+            float w = cui_measure_text(ui, roles[i], 20, "\xe4\xb8\xad", -1).width;   /* U+4E2D */
+            CHECK(fabsf(w - 20) < 2);
+        }
+    } else {
+        printf("    this system has none of the faces: nothing more to check\n");
+    }
+    cui_destroy(ui);
+}
+
 static void test_text_capacity(void) {
     printf("text input: respects buffer capacity\n");
     cui_ctx *ui = new_ctx();
@@ -5153,19 +5523,24 @@ static void test_dialog_drag(void) {
     /* grab the header's empty right side, left of the close button, and drag far outside the panel */
     drag_by(ui, build_dialog_move, &d, head.x + 40, head.y + head.h / 2, 120, 80);
     CHECK(d.open);                       /* letting go on the scrim is not a click on it */
+    CHECK_NEAR(rect_of(ui, d.button).x, b0.x + 120, 0.01);   /* the dialog is laid out where it is drawn */
+    CHECK_NEAR(rect_of(ui, d.button).y, b0.y + 80, 0.01);
     cui_vec2 c = center(rect_of(ui, d.button));
-    click_at(ui, build_dialog_move, &d, c.x + 120, c.y + 80);
+    click_at(ui, build_dialog_move, &d, c.x, c.y);
     CHECK(d.inside == 1);                /* the button is under the pointer at its new place */
-    CHECK_NEAR(rect_of(ui, d.button).x, b0.x, 0.01);   /* layout stays centred; the move is a paint offset */
     /* it cannot leave the window */
     drag_by(ui, build_dialog_move, &d, head.x + 40 + 120, head.y + head.h / 2 + 80, 5000, 5000);
     cui_rect pr = rect_of(ui, dialog_move_id(ui) ^ 0x9A4Eu);
+    CHECK_NEAR(pr.x + pr.w, 800, 0.01);
+    CHECK_NEAR(pr.y + pr.h, 600, 0.01);
     c = center(rect_of(ui, d.button));
-    click_at(ui, build_dialog_move, &d, c.x + (800 - pr.w) / 2, c.y + (600 - pr.h) / 2);
+    click_at(ui, build_dialog_move, &d, c.x, c.y);
     CHECK(d.inside == 2);
     /* closed and opened again it is centred */
     d.open = false; run(ui, build_dialog_move, &d, 4);
     d.open = true; run(ui, build_dialog_move, &d, 4);
+    CHECK_NEAR(rect_of(ui, d.button).x, b0.x, 0.01);
+    CHECK_NEAR(rect_of(ui, d.button).y, b0.y, 0.01);
     c = center(rect_of(ui, d.button));
     click_at(ui, build_dialog_move, &d, c.x, c.y);
     CHECK(d.inside == 3);
@@ -5190,20 +5565,23 @@ static void test_dialog_resize(void) {
     cui_rect p1 = rect_of(ui, pid);
     CHECK(d.open);
     CHECK_NEAR(p1.w, 500, 0.5);
+    CHECK_NEAR(p1.x, p0.x, 0.5);
     /* bottom edge, 50 taller; the content keeps its place at the top */
     float by0 = rect_of(ui, d.button).y;
     drag_by(ui, build_dialog_move, &d, p1.x + p1.w / 2 + 30, p1.y + p1.h - 2, 0, 50);
     cui_rect p2 = rect_of(ui, pid);
     CHECK_NEAR(p2.h, p1.h + 50, 0.5);
     CHECK_NEAR(rect_of(ui, d.button).y - p2.y, by0 - p1.y, 0.5);
+    CHECK_NEAR(p2.y, p1.y, 0.5);         /* and the top edge stays where it was */
     /* the left edge (still where it began: a centred panel moves half of what it grows) shrinks it past the minimum; it stops there */
     drag_by(ui, build_dialog_move, &d, p0.x + 2, p2.y + p2.h / 2 + 30, 2000, 0);
-    CHECK_NEAR(rect_of(ui, pid).w, 240, 0.5);
+    cui_rect p3 = rect_of(ui, pid);
+    CHECK_NEAR(p3.w, 240, 0.5);
+    CHECK_NEAR(p3.x + p3.w, p0.x + 500, 0.5);   /* the right edge stayed */
     CHECK(d.open);
     /* a button on the panel still works at the new size */
     cui_vec2 c = center(rect_of(ui, d.button));
-    float shift = (p0.x + 500) - 240 / 2 - 400;   /* the right edge stayed, so the panel sits left of centre by this */
-    click_at(ui, build_dialog_move, &d, c.x + shift, c.y + 25);
+    click_at(ui, build_dialog_move, &d, c.x, c.y);
     CHECK(d.inside == 1);
     /* without the option the edge is just the panel */
     cui_destroy(ui);
@@ -5243,6 +5621,163 @@ static void test_dialog_resize_footer_and_window(void) {
     run(ui, build_dialog_foot, &d, 3);
     CHECK(rect_of(ui, pid).w <= 500 - 32 + 0.5f);              /* the stored width follows the window */
     cui_destroy(ui);
+}
+
+typedef struct {
+    bool open, resizable, popover;
+    float level;
+    char name[16];
+    int chosen;
+    cui_id track, field, more, item;
+    cui_canvas_result pad;
+} dlg_in_ctx;
+
+static void build_dialog_contents(cui_ctx *ui, void *u) {
+    dlg_in_ctx *d = u;
+    cui_dialog(ui, "Contents", &d->open, .draggable = true, .resizable = d->resizable) {
+        cui_slider(ui, "Level", &d->level, 0, 100);
+        d->track = cui_last_id(ui);
+        d->pad = cui_canvas(ui, "pad", CUI_FILL, CUI_PX(60), NULL, NULL, 0);
+        cui_input(ui, "name", d->name, sizeof d->name);
+        d->field = cui_last_id(ui);
+        if (cui_button(ui, "More")) cui_popover_open(ui, "more");
+        d->more = cui_last_id(ui);
+        d->popover = false;
+        cui_popover(ui, "more") {
+            d->popover = true;
+            if (cui_button(ui, "Item")) d->chosen++;
+            d->item = cui_last_id(ui);
+        }
+    }
+}
+
+/** What is in a moved dialog is where its rectangle says: a slider, a canvas,
+ * a field's caret and a popover all read the pointer against it. */
+static void test_dialog_moved_contents(void) {
+    printf("dialog: what is in a moved dialog answers for the place it is drawn at\n");
+    const float mx = 120, my = 80;
+    for (int rtl = 0; rtl < 2; rtl++) {
+        cui_ctx *ui = cui_create(&(cui_ctx_desc){ .renderer = cui_sw_iface(g_sw), .direction = rtl ? CUI_DIRECTION_RTL : CUI_DIRECTION_LTR });
+        cui_set_viewport(ui, 800, 600, 1);
+        cui_set_reduced_motion(ui, true);
+        dlg_in_ctx d = { .open = true, .level = 20, .name = "abc" };
+        run(ui, build_dialog_contents, &d, 3);
+        cui_id did = cui_make_id(ui, "Contents") ^ 0xD1A106u;
+        cui_rect head = rect_of(ui, did ^ 0xD2A6u);
+        cui_rect t0 = rect_of(ui, d.track), p0 = d.pad.rect, f0 = rect_of(ui, d.field), m0 = rect_of(ui, d.more);
+        CHECK(head.w > 0 && t0.w > 0 && p0.w > 0 && f0.w > 0 && m0.w > 0);
+        /* the move follows the pointer in either direction of the interface */
+        drag_by(ui, build_dialog_contents, &d, head.x + head.w / 2, head.y + head.h / 2, mx, my);
+        cui_rect t1 = rect_of(ui, d.track);
+        CHECK_NEAR(t1.x, t0.x + mx, 0.01);
+        CHECK_NEAR(t1.y, t0.y + my, 0.01);
+        CHECK_NEAR(d.pad.rect.x, p0.x + mx, 0.01);
+        CHECK_NEAR(d.pad.rect.y, p0.y + my, 0.01);
+        /* from here on every place is the first one plus the move, not what the rectangles say */
+        cui_input_mouse_move(ui, p0.x + mx + 10, p0.y + my + 12);
+        run(ui, build_dialog_contents, &d, 2);
+        CHECK(d.pad.hovered);
+        CHECK_NEAR(d.pad.mouse.x, 10, 0.01);
+        CHECK_NEAR(d.pad.mouse.y, 12, 0.01);
+        /* a press on the middle of the track is the middle of the range */
+        click_at(ui, build_dialog_contents, &d, t0.x + mx + t0.w / 2, t0.y + my + t0.h / 2);
+        CHECK_NEAR(d.level, 50, 0.5);
+        /* a click at the left end of the field puts the caret before its text */
+        if (!rtl) {
+            click_at(ui, build_dialog_contents, &d, f0.x + mx + 2, f0.y + my + f0.h / 2);
+            type(ui, build_dialog_contents, &d, "X");
+            CHECK(strcmp(d.name, "Xabc") == 0);
+        }
+        /* a popover opens beside its button, and its own button takes a click */
+        click_at(ui, build_dialog_contents, &d, m0.x + mx + m0.w / 2, m0.y + my + m0.h / 2);
+        run(ui, build_dialog_contents, &d, 2);
+        CHECK(d.popover);
+        cui_rect it = rect_of(ui, d.item);
+        cui_vec2 ic = center(it), mc = { m0.x + mx + m0.w / 2, m0.y + my + m0.h / 2 };
+        CHECK(it.w > 0 && fabsf(ic.x - mc.x) < 80 && fabsf(ic.y - mc.y) < 80);
+        click_at(ui, build_dialog_contents, &d, ic.x, ic.y);
+        CHECK(d.chosen == 1);
+        cui_destroy(ui);
+    }
+    /* a moved dialog is resized by its edge where that is drawn, and its content follows */
+    cui_ctx *ui = new_ctx();
+    dlg_in_ctx d = { .open = true, .resizable = true, .level = 20 };
+    run(ui, build_dialog_contents, &d, 3);
+    cui_id did = cui_make_id(ui, "Contents") ^ 0xD1A106u, pid = did ^ 0x9A4Eu;
+    cui_rect head = rect_of(ui, did ^ 0xD2A6u), p0 = rect_of(ui, pid), t0 = rect_of(ui, d.track);
+    drag_by(ui, build_dialog_contents, &d, head.x + 40, head.y + head.h / 2, mx, my);
+    drag_by(ui, build_dialog_contents, &d, p0.x + mx + p0.w - 2, p0.y + my + p0.h / 2, 60, 0);
+    cui_rect p1 = rect_of(ui, pid), t1 = rect_of(ui, d.track);
+    CHECK_NEAR(p1.w, p0.w + 60, 0.5);
+    CHECK_NEAR(p1.x, p0.x + mx, 0.5);    /* the left edge stayed where the move left it */
+    CHECK_NEAR(t1.x, t0.x + mx, 0.5);
+    CHECK_NEAR(t1.w, t0.w + 60, 0.5);
+    click_at(ui, build_dialog_contents, &d, t0.x + mx + (t0.w + 60) / 2, t0.y + my + t0.h / 2);
+    CHECK_NEAR(d.level, 50, 0.5);
+    cui_destroy(ui);
+}
+
+/* What a dialog holds while it is dragged: a component that paints from places it
+ * worked out while it was built, from last frame's rectangles. */
+typedef struct { bool open; int what; float x[2], y[2]; cui_node_view view; } dlg_drag_ctx;
+static void build_dialog_dragged(cui_ctx *ui, void *u) {
+    dlg_drag_ctx *d = u;
+    cui_dialog(ui, "Dragged", &d->open, .draggable = true, .width = 600) {
+        if (d->what == 0 && cui_node_editor_begin(ui, "graph", &d->view, .height = CUI_PX(240), .minimap = true)) {
+            cui_node_begin(ui, 1, &d->x[0], &d->y[0], "Source");
+            cui_node_output(ui, 11, "Out");
+            cui_node_end(ui);
+            cui_node_begin(ui, 2, &d->x[1], &d->y[1], "Sink");
+            cui_node_input(ui, 21, "In");
+            cui_node_end(ui);
+            cui_node_link(ui, 100, 11, 21);
+            cui_node_editor_end(ui);
+        }
+        if (d->what == 1) {
+            static const cui_tab_bar_item tabs[] = { { CUI_ICON_HOUSE, "Home", 0 }, { CUI_ICON_SEARCH, "Search", 0 }, { CUI_ICON_INBOX, "Inbox", 2 } };
+            static int tab = 1;
+            cui_tab_bar(ui, "tabs", tabs, 3, &tab);
+        }
+        if (d->what == 2) {
+            static const cui_plan_step steps[] = { { "Read the code", "12 files", CUI_TASK_DONE }, { "Write the fix", NULL, CUI_TASK_DONE },
+                                                   { "Run the tests", NULL, CUI_TASK_PENDING } };
+            cui_agent_plan(ui, "plan", steps, 3);
+        }
+    }
+}
+
+/** While a dialog is dragged, what a component in it paints stays with what the
+ * layout moved this frame: the frame drawn in the middle of the drag is the one
+ * drawn once the dialog rests there. */
+static void test_dialog_dragged_paint(void) {
+    printf("dialog: what is painted in a dragged dialog keeps up with it\n");
+    static const char *names[] = { "node editor", "tab bar", "agent plan" };
+    for (int what = 0; what < (int)(sizeof names / sizeof names[0]); what++) {
+        cui_ctx *ui = new_ctx();
+        cui_set_viewport(ui, 900, 640, 1);
+        cui_set_reduced_motion(ui, true);
+        dlg_drag_ctx d = { .open = true, .what = what, .x = { 20, 260 }, .y = { 30, 90 }, .view = { 0, 0, 1 } };
+        run(ui, build_dialog_dragged, &d, 4);
+        cui_id head_id = (cui_make_id(ui, "Dragged") ^ 0xD1A106u) ^ 0xD2A6u;
+        cui_rect head = rect_of(ui, head_id);
+        CHECK(head.w > 0);
+        float hx = head.x + 40, hy = head.y + head.h / 2;
+        cui_input_mouse_move(ui, hx, hy);
+        run(ui, build_dialog_dragged, &d, 2);
+        cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+        run(ui, build_dialog_dragged, &d, 1);
+        for (int k = 1; k <= 4; k++) {
+            cui_input_mouse_move(ui, hx + 30 * (float)k, hy + 20 * (float)k);
+            run(ui, build_dialog_dragged, &d, 1);
+        }
+        uint32_t moving = frame_hash(ui);     /* the dialog moved by 30,20 since the last frame */
+        cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+        run(ui, build_dialog_dragged, &d, 3);
+        CHECK_NEAR(rect_of(ui, head_id).x, head.x + 120, 0.01);
+        if (frame_hash(ui) != moving) printf("  %s: the frame in the middle of the drag differs\n", names[what]);
+        CHECK(frame_hash(ui) == moving);
+        cui_destroy(ui);
+    }
 }
 
 typedef struct { int chosen; cui_id trigger; } menu_ctx;
@@ -10992,6 +11527,50 @@ static void test_large_chart_ranges(void) {
     }
 }
 
+/* a donut with its app's values, labels and count; its rect for the pointer */
+typedef struct { const float *values; const char *const *labels; int count; cui_rect r; } donut_case;
+static void build_donut(cui_ctx *ui, void *u) {
+    donut_case *c = u;
+    cui_column(ui, .pad = 20, .width = CUI_FILL) {
+        cui_donut_chart(ui, "d", c->values, c->labels, c->count, .height = 180, .no_legend = true);
+        c->r = cui_last_rect(ui);
+    }
+}
+
+/* The app's list can get shorter while a segment is hovered: no segment, no pointer, or the
+ * pointer leaving in the same frame. The hover fading out then shows no segment the list no
+ * longer has; the frame is the one a donut never hovered draws. */
+static void test_donut_shorter_list(void) {
+    printf("donut: a list that gets shorter under the pointer\n");
+    static const float v[8] = { 1, 1, 1, 1, 1, 1, 1, 1 };
+    static const char *const l[8] = { "a", "b", "c", "d", "e", "f", "g", "h" };
+    for (int left = 0; left < 2; left++) {   /* 0: no segment left, the pointer stays; 1: two left, the pointer leaves */
+        int n = left ? 2 : 0, w0, h0, w1, h1;
+        /* the reference: the shorter list, never hovered */
+        cui_ctx *ref = new_ctx();
+        cui_set_reduced_motion(ref, false);
+        donut_case c = { v, l, n, { 0 } };
+        run(ref, build_donut, &c, 120);
+        unsigned char *want = render_px(ref, &w0, &h0);
+        cui_destroy(ref);
+        /* the last of eight segments hovered (it starts at the top and runs clockwise), then the shorter list */
+        cui_ctx *ui = new_ctx();
+        cui_set_reduced_motion(ui, false);
+        donut_case h = { v, l, 8, { 0 } };
+        run(ui, build_donut, &h, 120);
+        float a = 337.5f * 3.14159265f / 180, rad = h.r.h * 0.4f;
+        cui_input_mouse_move(ui, h.r.x + h.r.h * 0.5f + sinf(a) * rad, h.r.y + h.r.h * 0.5f - cosf(a) * rad);
+        run(ui, build_donut, &h, 30);
+        h.count = n;
+        if (left) cui_input_mouse_leave(ui);
+        run(ui, build_donut, &h, 1);
+        unsigned char *got = render_px(ui, &w1, &h1);
+        CHECK(w0 == w1 && h0 == h1 && memcmp(want, got, (size_t)w0 * h0 * 4) == 0);
+        free(want); free(got);
+        cui_destroy(ui);
+    }
+}
+
 static void test_viz(void) {
     printf("more charts: hit testing for every chart, empty and degenerate data\n");
     cui_ctx *ui = new_ctx();
@@ -11393,6 +11972,124 @@ static void test_tabs_initial_reveal(void) {
     uint32_t widened = settled_tabs_hash(ui, &t);
     cui_destroy(ui);
     CHECK(widened == later);
+}
+
+typedef struct {
+    const char *const *items;
+    const char *const *icons;
+    const char *const *badges;
+    int count, index;
+    cui_tabs_variant variant;
+    cui_control_size size;
+    bool full_width;
+    bool changed;
+} tabs_bs_ctx;
+static void build_tabs_bs(cui_ctx *ui, void *user) {
+    tabs_bs_ctx *t = user;
+    cui_column(ui, .pad = 12, .width = CUI_PX(640)) {
+        t->changed = cui_tabs(ui, "tbs", t->items, t->count, &t->index,
+                              .variant = t->variant, .icons = t->icons,
+                              .full_width = t->full_width, .badges = t->badges, .size = t->size);
+    }
+}
+static void test_tabs_badges_and_size(void) {
+    printf("tabs: size option (SM/MD/LG), badges, empty/NULL entries, icon+badge, click and arrows\n");
+    static const char *const items[] = { "Inbox", "Sent", "Drafts", "Alerts" };
+    static const char *const badges[] = { "12", NULL, "", "99+" };
+    static const char *const empty_badges[] = { NULL, "", NULL, "" };
+    /* Sizes SM < MD < LG in underline, pill, and full-width pill; default 0 == MD */
+    for (int mode = 0; mode < 3; mode++) {
+        cui_tabs_variant var = mode == 0 ? CUI_TABS_UNDERLINE : CUI_TABS_PILL;
+        bool fw = mode == 2;
+        float hs[3] = { 0, 0, 0 };
+        const cui_control_size szs[3] = { CUI_SIZE_SM, CUI_SIZE_MD, CUI_SIZE_LG };
+        for (int s = 0; s < 3; s++) {
+            cui_ctx *ui = new_ctx();
+            cui_set_viewport(ui, 700, 120, 1);
+            tabs_bs_ctx t = { items, NULL, NULL, 4, 0, var, szs[s], fw, false };
+            run(ui, build_tabs_bs, &t, 3);
+            cui_rect r = cui_get_rect(ui, cui_make_id(ui, "tbs"));
+            hs[s] = r.h;
+            cui_destroy(ui);
+        }
+        CHECK(hs[0] > 0 && hs[0] < hs[1] && hs[1] < hs[2]);
+    }
+    /* Badges widen the strip, NULL/"" entries match unbadged hash and width, click and arrows work */
+    for (int var_i = 0; var_i < 2; var_i++) {
+        cui_tabs_variant var = var_i == 0 ? CUI_TABS_UNDERLINE : CUI_TABS_PILL;
+        cui_ctx *ui = new_ctx();
+        cui_set_viewport(ui, 700, 120, 1);
+        tabs_bs_ctx t = { items, NULL, NULL, 4, 0, var, CUI_SIZE_MD, false, false };
+        run(ui, build_tabs_bs, &t, 3);
+        uint32_t h_none = frame_hash(ui);
+        cui_rect r_none = cui_get_rect(ui, cui_make_id(ui, "tbs"));
+        t.badges = empty_badges;
+        run(ui, build_tabs_bs, &t, 2);
+        CHECK(frame_hash(ui) == h_none);
+        CHECK(fabsf(cui_get_rect(ui, cui_make_id(ui, "tbs")).w - r_none.w) < 0.1f);
+        t.badges = badges;
+        run(ui, build_tabs_bs, &t, 3);
+        uint32_t h_badged = frame_hash(ui);
+        cui_rect r_badged = cui_get_rect(ui, cui_make_id(ui, "tbs"));
+        CHECK(h_badged != h_none);
+        CHECK(r_badged.w > r_none.w + 30.0f);
+        /* Click the last tab (with "99+" badge) */
+        click_at(ui, build_tabs_bs, &t, r_badged.x + r_badged.w - 16.0f, r_badged.y + r_badged.h * 0.5f);
+        CHECK(t.index == 3 && t.changed);
+        /* Keyboard arrow navigation on badged tabs (Tab focuses tab 0, Right -> 1, Left -> 0) */
+        cui_destroy(ui);
+        ui = new_ctx();
+        cui_set_viewport(ui, 700, 120, 1);
+        t.index = 0; t.changed = false;
+        run(ui, build_tabs_bs, &t, 3);
+        key(ui, build_tabs_bs, &t, CUI_KEY_TAB, 0);
+        key(ui, build_tabs_bs, &t, CUI_KEY_RIGHT, 0);
+        CHECK(t.index == 1 && t.changed);
+        key(ui, build_tabs_bs, &t, CUI_KEY_LEFT, 0);
+        CHECK(t.index == 0 && t.changed);
+        cui_destroy(ui);
+    }
+    /* Single icon + badge tab with empty label does not collapse to a square; icon-only stays square */
+    {
+        static const char *const blank_item[] = { "" };
+        static const char *const icon_one[] = { CUI_ICON_INBOX };
+        static const char *const badge_one[] = { "42" };
+        cui_ctx *ui = new_ctx();
+        cui_set_viewport(ui, 400, 100, 1);
+        tabs_bs_ctx t = { blank_item, icon_one, NULL, 1, 0, CUI_TABS_PILL, CUI_SIZE_SM, false, false };
+        run(ui, build_tabs_bs, &t, 3);
+        cui_rect r_icon = cui_get_rect(ui, cui_make_id(ui, "tbs"));
+        CHECK(fabsf(r_icon.w - r_icon.h) < 0.1f);
+        t.badges = badge_one;
+        run(ui, build_tabs_bs, &t, 3);
+        cui_rect r_badged = cui_get_rect(ui, cui_make_id(ui, "tbs"));
+        CHECK(r_badged.w > r_badged.h + 15.0f);
+        cui_destroy(ui);
+    }
+}
+
+/** A badge keeps its whole text when its tab is squeezed: the vertices of a full-width
+ * strip too narrow for its tab match those of a roomy one. */
+typedef struct { float w; } tabs_squeeze_ctx;
+static void build_tabs_squeeze(cui_ctx *ui, void *user) {
+    tabs_squeeze_ctx *t = user;
+    static const char *const items[] = { "" };
+    static const char *const badges[] = { "999+" };
+    int index = 0;
+    cui_column(ui, .pad = 12, .width = CUI_PX(t->w)) {
+        cui_tabs(ui, "sq", items, 1, &index, .variant = CUI_TABS_PILL, .full_width = true, .badges = badges);
+    }
+}
+static void test_tabs_badge_squeezed(void) {
+    printf("tabs: a squeezed tab keeps its badge whole\n");
+    cui_ctx *ui = new_ctx();
+    tabs_squeeze_ctx t = { 300 };
+    run(ui, build_tabs_squeeze, &t, 3);
+    int roomy = cui_get_draw_data(ui)->vertex_count;
+    t.w = 40;
+    run(ui, build_tabs_squeeze, &t, 3);
+    CHECK(cui_get_draw_data(ui)->vertex_count == roomy);
+    cui_destroy(ui);
 }
 
 /** Four tabs make it possible to distinguish a single step from a cascade. */
@@ -17018,6 +17715,82 @@ static void test_strings(void) {
     cui_set_strings(ui, NULL);         /* back to English, exactly */
     run(ui, build_dates, &d, 3);
     CHECK(draw_hash(ui) == english);
+    /* day_first flips month/day order on date picker, date range picker, and gantt milestones */
+    static const cui_strings df_on = { .day_first = true };
+    static const cui_strings df_off = { .day_first = false };
+    cui_set_strings(ui, &df_off);
+    run(ui, build_dates, &d, 3);
+    CHECK(draw_hash(ui) == english);
+    cui_set_strings(ui, &df_on);
+    run(ui, build_dates, &d, 3);
+    CHECK(draw_hash(ui) != english);
+    cui_set_strings(ui, NULL);
+    /* date range picker (single, same-year, cross-year) and gantt milestone */
+    cui_date_range ranges[3] = {
+        { { 2026, 11, 15 }, { 0, 0, 0 } },
+        { { 2026, 11, 15 }, { 2026, 11, 20 } },
+        { { 2026, 11, 15 }, { 2027, 1, 5 } },
+    };
+    for (int ri = 0; ri < 3; ri++) {
+        uint64_t h0 = 0, h1 = 0;
+        for (int pass = 0; pass < 2; pass++) {
+            cui_set_strings(ui, pass ? &df_on : NULL);
+            cui_date_range r = ranges[ri];
+            for (int f = 0; f < 2; f++) {
+                cui_begin_frame(ui, 1.0f / 60.0f);
+                cui_date_range_picker(ui, "drp-df", &r);
+                cui_end_frame(ui);
+            }
+            if (pass) h1 = draw_hash(ui); else h0 = draw_hash(ui);
+        }
+        CHECK(h1 != h0);
+    }
+    {
+        cui_gantt_task gt = { .name = "Launch", .start = 3, .end = 4, .depends_on = -1, .milestone = true };
+        cui_date origin = { 2026, 11, 12 };
+        uint64_t h0 = 0, h1 = 0;
+        for (int pass = 0; pass < 2; pass++) {
+            cui_set_strings(ui, pass ? &df_on : NULL);
+            for (int f = 0; f < 2; f++) {
+                cui_begin_frame(ui, 1.0f / 60.0f);
+                cui_gantt(ui, "gantt-df", &gt, 1, origin, 14, .height = CUI_PX(120));
+                cui_end_frame(ui);
+            }
+            if (pass) h1 = draw_hash(ui); else h0 = draw_hash(ui);
+        }
+        CHECK(h1 != h0);
+    }
+    {
+        /* calendar heatmap hover tooltip honors cui_strings.day_first */
+        cui_set_strings(ui, NULL);
+        static float cal_vals[60];
+        for (int k = 0; k < 60; k++) cal_vals[k] = (float)(k % 5 + 1);
+        cui_date start = { 2026, 3, 2 };
+        cui_rect hr = { 0 };
+        for (int f = 0; f < 2; f++) {
+            cui_begin_frame(ui, 1.0f / 60.0f);
+            cui_calendar_heatmap(ui, "cal-df", start, cal_vals, 60);
+            hr = cui_last_rect(ui);
+            cui_end_frame(ui);
+        }
+        CHECK(hr.w > 60 && hr.h > 40);
+        cui_input_mouse_move(ui, hr.x + 52, hr.y + 34);
+        for (int f = 0; f < 24; f++) {
+            cui_begin_frame(ui, 0.1f);
+            cui_calendar_heatmap(ui, "cal-df", start, cal_vals, 60);
+            cui_end_frame(ui);
+        }
+        uint64_t h_null = draw_hash(ui);
+        cui_set_strings(ui, &df_off);
+        for (int f = 0; f < 2; f++) { cui_begin_frame(ui, 0.1f); cui_calendar_heatmap(ui, "cal-df", start, cal_vals, 60); cui_end_frame(ui); }
+        uint64_t h_off = draw_hash(ui);
+        cui_set_strings(ui, &df_on);
+        for (int f = 0; f < 2; f++) { cui_begin_frame(ui, 0.1f); cui_calendar_heatmap(ui, "cal-df", start, cal_vals, 60); cui_end_frame(ui); }
+        uint64_t h_on = draw_hash(ui);
+        CHECK(h_off == h_null);
+        CHECK(h_on != h_null);
+    }
+    cui_set_strings(ui, NULL);
     cui_destroy(ui);
 }
 
@@ -17196,6 +17969,17 @@ static void test_month(void) {
     CHECK(c.r.event < 0);
     run(ui, build_mc, &c, 2);
     CHECK(cui_get_draw_data(ui) != NULL);
+    /* "+N more" popup header honors cui_strings.day_first */
+    {
+        static const cui_strings df_off = { .day_first = false }, df_on = { .day_first = true };
+        run(ui, build_mc, &c, 60);
+        uint64_t h_null = draw_hash(ui);
+        cui_set_strings(ui, &df_off); run(ui, build_mc, &c, 2); uint64_t h_off = draw_hash(ui);
+        cui_set_strings(ui, &df_on);  run(ui, build_mc, &c, 2); uint64_t h_on = draw_hash(ui);
+        cui_set_strings(ui, NULL);    run(ui, build_mc, &c, 2);
+        CHECK(h_off == h_null);
+        CHECK(h_on != h_null);
+    }
     /* an empty spot selects the day; a double-click activates it */
     run(ui, build_mc, &c, 30);
     cui_input_key(ui, CUI_KEY_ESCAPE, true, 0); cui_input_key(ui, CUI_KEY_ESCAPE, false, 0); run(ui, build_mc, &c, 2);
@@ -17385,59 +18169,181 @@ static void test_photo(void) {
     cui_destroy(ui);
 }
 
-/* ---- wheel areas inside a moved node ---- */
-/* A carousel draws its slides moved by the slide row's translation; a wheel area must be where the
- * component is drawn, not where it was laid out. */
-typedef struct { cui_texture tex; cui_image_view view[2]; int slide; cui_id wheel; int takes; } moved_wheel;
-static void paint_moved_wheel(cui_ctx *ui, cui_rect r, void *user) { cui_wheel_region(ui, *(const cui_id *)user, r); }
-static void build_moved_wheel(cui_ctx *ui, void *u) {
-    moved_wheel *m = u;
-    cui_carousel(ui, "photos", 2, &m->slide, .height = 300, .no_arrows = true) {
-        cui_carousel_slide(ui) { cui_image_viewer(ui, "photo-1", m->tex, 1000, 500, &m->view[0], .width = CUI_PX(500), .height = CUI_PX(300), .no_toolbar = true); }
-        cui_carousel_slide(ui) {
-            cui_row(ui) {
-                cui_image_viewer(ui, "photo-2", m->tex, 1000, 500, &m->view[1], .width = CUI_PX(500), .height = CUI_PX(300), .no_toolbar = true);
-                m->wheel = cui_make_id(ui, "canvas-wheel");
-                cui_vec2 d;
-                if (cui_wheel_take(ui, m->wheel, &d)) m->takes++;
-                cui_canvas(ui, "canvas", CUI_PX(200), CUI_PX(300), paint_moved_wheel, &m->wheel, sizeof m->wheel);
+/* ---- controls on the slides of a carousel ---- */
+/* Every slide holds the same controls at the same place, so the same pointer script must do the same on
+ * each: what reads the pointer against a control's rectangle, or is placed by one, follows the slide. */
+typedef struct {
+    int slide, count;
+    float vol[3], from[3], to[3];
+    char text[3][64];
+    int choice[3];
+    cui_rect slider, field, select, car;   /* of the slide in view */
+    cui_rect caret;                        /* the last one reported for an input method */
+} car_ctx;
+static car_ctx *g_car;
+static void car_caret(void *user, cui_rect r) { (void)user; if (g_car) g_car->caret = r; }
+static void build_car(cui_ctx *ui, void *u) {
+    car_ctx *c = u;
+    static const char *const sizes[] = { "Small", "Medium", "Large" };
+    cui_column(ui, .pad = 20, .width = CUI_FILL) {
+        cui_carousel(ui, "car", c->count, &c->slide, .height = 320, .no_arrows = true) {
+            for (int k = 0; k < c->count; k++) cui_carousel_slide(ui) {
+                cui_push_id_int(ui, k);
+                cui_column(ui, .pad = 24, .gap = 16, .width = CUI_FILL) {
+                    cui_slider(ui, "Volume", &c->vol[k], 0, 100);
+                    if (k == c->slide) c->slider = cui_last_rect(ui);
+                    cui_input(ui, "name", c->text[k], sizeof c->text[k]);
+                    if (k == c->slide) c->field = cui_last_rect(ui);
+                    cui_select(ui, "size", sizes, 3, &c->choice[k], .width = CUI_PX(200));
+                    if (k == c->slide) c->select = cui_last_rect(ui);
+                }
+                cui_pop_id(ui);
             }
         }
+        c->car = cui_last_rect(ui);
+    }
+}
+static void test_carousel_controls(void) {
+    printf("carousel: a slider, a text field and a select work the same on every slide\n");
+    static const struct { float w, scale; } views[] = { { 800, 1 }, { 733.4f, 1.5f } };
+    for (int v = 0; v < 2; v++) {
+        car_ctx first = { 0 };
+        for (int k = 0; k < 3; k++) {
+            cui_ctx *ui = new_ctx();
+            cui_set_viewport(ui, views[v].w, 600, views[v].scale);
+            cui_set_platform(ui, &(cui_platform_iface){ .set_text_input_rect = car_caret });
+            car_ctx c = { .slide = k, .count = 3, .text = { "one two three", "one two three", "one two three" } };
+            g_car = &c;
+            run(ui, build_car, &c, 4);
+            if (k == 0) first = c;
+            /* the rectangle an app reads is where the control is drawn, to half a pixel */
+            CHECK_NEAR(c.slider.x, first.slider.x, 0.5);
+            CHECK_NEAR(c.slider.y, first.slider.y, 0.01);
+            CHECK(c.slider.x >= c.car.x && c.slider.x + c.slider.w <= c.car.x + c.car.w);
+            /* the slider jumps to the pointer and follows it */
+            const float sy = first.slider.y + first.slider.h - 8;
+            click_at(ui, build_car, &c, first.slider.x + first.slider.w * 0.25f, sy);
+            c.from[k] = c.vol[k];
+            CHECK(c.from[k] > 20 && c.from[k] < 30);
+            drag2(ui, build_car, &c, first.slider.x + first.slider.w * 0.25f, sy, first.slider.x + first.slider.w * 0.75f, sy, 4);
+            c.to[k] = c.vol[k];
+            CHECK(c.to[k] > 70 && c.to[k] < 80);
+            CHECK(c.slide == k);   /* it was the slider's drag, not the carousel's */
+            /* a click in the text puts the caret there, and an input method's window beside it */
+            click_at(ui, build_car, &c, first.field.x + 45, first.field.y + first.field.h / 2);
+            cui_input_text(ui, "|");
+            run(ui, build_car, &c, 2);
+            CHECK(c.text[k][0] != '|' && strchr(c.text[k], '|') && c.text[k][strlen(c.text[k]) - 1] != '|');
+            CHECK(c.caret.x > first.field.x && c.caret.x < first.field.x + 80);
+            /* the list opens under the select: a click on its third row */
+            click_at(ui, build_car, &c, first.select.x + 60, first.select.y + first.select.h / 2);
+            run(ui, build_car, &c, 3);
+            click_at(ui, build_car, &c, first.select.x + 60, first.select.y + first.select.h + 6 + 34 * 2.5f);
+            CHECK(c.choice[k] == 2);
+            if (k == 0) first = c;
+            CHECK_NEAR(c.from[k], first.from[0], 0.2);
+            CHECK_NEAR(c.to[k], first.to[0], 0.2);
+            CHECK(!strcmp(c.text[k], first.text[0]));
+            CHECK_NEAR(c.caret.x, first.caret.x, 1);
+            CHECK_NEAR(c.caret.y, first.caret.y, 0.01);
+            g_car = NULL;
+            cui_destroy(ui);
+        }
+    }
+    /* a drag on the slide itself: its controls' rectangles stay under the pointer all the way */
+    cui_ctx *ui = new_ctx();
+    car_ctx c = { .slide = 1, .count = 3 };
+    run(ui, build_car, &c, 4);
+    const cui_rect rest = c.slider;
+    const float y = c.car.y + 280;
+    cui_input_mouse_move(ui, 600, y);
+    run(ui, build_car, &c, 1);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+    run(ui, build_car, &c, 1);
+    for (int dx = -50; dx >= -200; dx -= 50) {
+        cui_input_mouse_move(ui, 600.0f + (float)dx, y);
+        run(ui, build_car, &c, 2);
+        CHECK_NEAR(c.slider.x, rest.x + (float)dx, 0.51);
+    }
+    cui_input_mouse_move(ui, 100, y);
+    run(ui, build_car, &c, 2);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+    run(ui, build_car, &c, 3);
+    CHECK(c.slide == 2);
+    CHECK_NEAR(c.slider.x, rest.x, 0.5);
+    cui_destroy(ui);
+}
+
+/* ---- wheel areas inside a moved node ---- */
+/* The slides of a carousel and the content of an opened swipe row are drawn away from where the row they
+ * sit in begins; a wheel area must be where the component is drawn. The swipe row draws its content with a
+ * translation, which its rectangles don't have. */
+typedef struct { cui_texture tex; cui_image_view view[2]; int slide; bool swipe; cui_id wheel; int takes; cui_rect photo, canvas; } moved_wheel;
+static void paint_moved_wheel(cui_ctx *ui, cui_rect r, void *user) { cui_wheel_region(ui, *(const cui_id *)user, r); }
+static void moved_wheel_pair(cui_ctx *ui, moved_wheel *m) {
+    cui_image_viewer(ui, "photo-2", m->tex, 1000, 500, &m->view[1], .width = CUI_PX(500), .height = CUI_PX(300), .no_toolbar = true);
+    m->wheel = cui_make_id(ui, "canvas-wheel");
+    cui_vec2 d;
+    if (cui_wheel_take(ui, m->wheel, &d)) m->takes++;
+    cui_canvas(ui, "canvas", CUI_PX(200), CUI_PX(300), paint_moved_wheel, &m->wheel, sizeof m->wheel);
+}
+static void build_moved_wheel(cui_ctx *ui, void *u) {
+    moved_wheel *m = u;
+    if (m->swipe) {
+        static const cui_swipe_action acts[] = { { CUI_ICON_ARCHIVE, "Archive", CUI_TONE_INFO }, { CUI_ICON_TRASH_2, "Delete", CUI_TONE_DANGER } };
+        cui_swipe_item_begin(ui, "row", NULL, 0, acts, 2);
+        moved_wheel_pair(ui, m);
+        m->photo = cui_get_rect(ui, cui_make_id(ui, "photo-2"));
+        m->canvas = cui_get_rect(ui, cui_make_id(ui, "canvas"));
+        cui_swipe_item_end(ui);
+        return;
+    }
+    cui_carousel(ui, "photos", 2, &m->slide, .height = 300, .no_arrows = true) {
+        cui_carousel_slide(ui) { cui_image_viewer(ui, "photo-1", m->tex, 1000, 500, &m->view[0], .width = CUI_PX(500), .height = CUI_PX(300), .no_toolbar = true); }
+        cui_carousel_slide(ui) { cui_row(ui) moved_wheel_pair(ui, m); }
     }
 }
 static void test_wheel_in_moved_node(void) {
-    printf("wheel areas and zoom anchors follow their node's translation (a carousel's second slide)\n");
+    printf("wheel areas and zoom anchors are where their component is drawn (carousel slides, an opened swipe row)\n");
     static unsigned char px[64 * 64 * 4];
     memset(px, 200, sizeof px);
-    for (int start = 0; start < 2; start++) {
+    for (int where = 0; where < 3; where++) {   /* the first slide, the second, the swipe row */
         cui_ctx *ui = new_ctx();
-        moved_wheel m = { .slide = start };
+        const int at = where > 0;               /* which of the two views is shown */
+        moved_wheel m = { .slide = at, .swipe = where == 2 };
         m.tex = cui_image_create(ui, 64, 64, px);
         run(ui, build_moved_wheel, &m, 3);
-        const cui_rect car = rect_of(ui, cui_make_id(ui, "photos"));
-        const cui_rect p1 = rect_of(ui, cui_make_id(ui, "photo-1")), p2 = rect_of(ui, cui_make_id(ui, "photo-2"));
-        if (start == 1) CHECK(p2.x > car.x + car.w);   /* laid out outside the carousel, drawn inside it */
-        /* the shown photo is drawn where the first slide's is laid out; the pointer a quarter in */
-        const cui_rect shown = start ? (cui_rect){ p1.x, p2.y, p2.w, p2.h } : p1;
-        const float mx = shown.x + shown.w * 0.25f, my = shown.y + shown.h * 0.5f;
+        cui_rect shown = rect_of(ui, cui_make_id(ui, at ? "photo-2" : "photo-1")), canvas = rect_of(ui, cui_make_id(ui, "canvas"));
+        if (where < 2) CHECK_NEAR(shown.x, rect_of(ui, cui_make_id(ui, "photos")).x, 0.01);
+        else {
+            /* a sideways swipe over the row's edge uncovers its two actions, 76 points each */
+            cui_input_mouse_move(ui, 5, 5);
+            run(ui, build_moved_wheel, &m, 2);
+            cui_input_scroll(ui, -4, 0);
+            run(ui, build_moved_wheel, &m, 20);
+            shown = m.photo; canvas = m.canvas;
+            CHECK(shown.w == 500 && shown.x > 0);   /* laid out as in the closed row, drawn 152 to the left */
+            shown.x -= 152; canvas.x -= 152;
+        }
+        const float mx = shown.x + shown.w * 0.4f, my = shown.y + shown.h * 0.5f;
         const float fit = fminf(shown.w / 1000, shown.h / 500);
         const float ix = 500 + (mx - (shown.x + shown.w / 2)) / fit;   /* the image point under it */
         cui_input_mouse_move(ui, mx, my);
         run(ui, build_moved_wheel, &m, 2);
         cui_input_scroll(ui, 0, 1);
         run(ui, build_moved_wheel, &m, 3);
-        const cui_image_view v = m.view[start];
+        const cui_image_view v = m.view[at];
         CHECK(v.zoom > fit * 1.1f);
-        CHECK(m.view[1 - start].zoom == 0);
+        CHECK(m.view[1 - at].zoom == 0);
         CHECK_NEAR(v.cx + (mx - (shown.x + shown.w / 2)) / v.zoom, ix, 1.0);   /* it zoomed around the pointer */
         /* a double-click shows 100% around the pointer, too */
         click_at(ui, build_moved_wheel, &m, mx, my);
         click_at(ui, build_moved_wheel, &m, mx, my);
         run(ui, build_moved_wheel, &m, 3);
-        CHECK_NEAR(m.view[start].zoom, 1, 1e-4);
-        CHECK_NEAR(m.view[start].cx + (mx - (shown.x + shown.w / 2)), ix, 1.0);
-        if (start == 1) {                               /* over the canvas next to it: its wheel region takes it */
-            cui_input_mouse_move(ui, car.x + 600, car.y + 150);
+        CHECK_NEAR(m.view[at].zoom, 1, 1e-4);
+        CHECK_NEAR(m.view[at].cx + (mx - (shown.x + shown.w / 2)), ix, 1.0);
+        if (at) {                               /* over the canvas next to it: its wheel region takes it */
+            cui_input_mouse_move(ui, canvas.x + 5, canvas.y + 150);
             run(ui, build_moved_wheel, &m, 2);
             cui_input_scroll(ui, 0, 1);
             run(ui, build_moved_wheel, &m, 3);
@@ -17459,6 +18365,14 @@ static int fb_list(void *user, const char *path, cui_file_entry *out, int cap, c
     for (size_t k = 0; k < sizeof fb_disk / sizeof fb_disk[0] && n < cap; k++)
         if (!strcmp(fb_disk[k].dir, path)) out[n++] = (cui_file_entry){ fb_disk[k].name, fb_disk[k].folder, fb_disk[k].size, 1000 + (int64_t)k };
     return n || !strcmp(path, "/w") ? n : -1;
+}
+static int fb_same_year_list(void *user, const char *path, cui_file_entry *out, int cap, char *names, size_t names_cap, bool hidden) {
+    (void)user; (void)path; (void)names; (void)names_cap; (void)hidden;
+    if (cap < 1) return 0;
+    cui_date today = cui_date_today();
+    cui_date d = { today.year, today.month == 1 ? 6 : 1, 15 };   /* a different month in the current year */
+    out[0] = (cui_file_entry){ "this_year.txt", false, 42, (int64_t)cui_date_to_days(d) * 86400 + 43200 };
+    return 1;
 }
 static int fb_big_list(void *user, const char *path, cui_file_entry *out, int cap, char *names, size_t names_cap, bool hidden) {
     (void)path; (void)names; (void)names_cap; (void)hidden;
@@ -17535,6 +18449,29 @@ static void test_files(void) {
     CHECK(!c.done && c.open);
     c.open = false;
     run(ui, build_fb, &c, 20);
+    /* file modification dates honor cui_strings.day_first (prior-year and same-year timestamps) */
+    {
+        static const cui_strings df_off = { .day_first = false }, df_on = { .day_first = true };
+        uint64_t h_null = draw_hash(ui);
+        cui_set_strings(ui, &df_off); run(ui, build_fb, &c, 2); uint64_t h_off = draw_hash(ui);
+        cui_set_strings(ui, &df_on);  run(ui, build_fb, &c, 2); uint64_t h_on = draw_hash(ui);
+        cui_set_strings(ui, NULL);    run(ui, build_fb, &c, 2);
+        CHECK(h_off == h_null);
+        CHECK(h_on != h_null);
+        cui_ctx *u3 = new_ctx();
+        char p3[32] = "/sy";
+        for (int f = 0; f < 3; f++) { cui_begin_frame(u3, 1.0f / 60); cui_file_browser(u3, "sy", p3, sizeof p3, .list = fb_same_year_list, .no_places = true, .height = CUI_PX(240)); cui_end_frame(u3); }
+        uint64_t sy_null = draw_hash(u3);
+        cui_set_strings(u3, &df_off);
+        for (int f = 0; f < 2; f++) { cui_begin_frame(u3, 1.0f / 60); cui_file_browser(u3, "sy", p3, sizeof p3, .list = fb_same_year_list, .no_places = true, .height = CUI_PX(240)); cui_end_frame(u3); }
+        uint64_t sy_off = draw_hash(u3);
+        cui_set_strings(u3, &df_on);
+        for (int f = 0; f < 2; f++) { cui_begin_frame(u3, 1.0f / 60); cui_file_browser(u3, "sy", p3, sizeof p3, .list = fb_same_year_list, .no_places = true, .height = CUI_PX(240)); cui_end_frame(u3); }
+        uint64_t sy_on = draw_hash(u3);
+        CHECK(sy_off == sy_null);
+        CHECK(sy_on != sy_null);
+        cui_destroy(u3);
+    }
     /* a folder of 20,000 files: read and sorted once, then only the rows in view */
     {
         cui_ctx *u2 = new_ctx();
@@ -17955,6 +18892,7 @@ static void test_atlas_shrink(void) {
 /* ---- the app layer's switch from software to OpenGL: textures move with their handles ---- */
 struct cui_sw_renderer;
 void cui__sw_move_textures(struct cui_sw_renderer *r, const cui_renderer_iface *to);
+void cui__sw_last_stats(const struct cui_sw_renderer *r, int *shift, float *drawn, float *moved);
 typedef struct { cui_texture a, b; } mv_ctx;
 static void build_mv(cui_ctx *ui, void *u) {
     mv_ctx *c = u;
@@ -18052,9 +18990,6 @@ static void inc_update(void *u, cui_texture t, int x, int y, int w, int h, const
 static void inc_destroy(void *u, cui_texture t) {
     (void)u;
     cui_renderer_iface a = cui_sw_iface(inc_a), b = cui_sw_iface(inc_b);
-    test_stepper_width_isolation();
-    test_pagination_unnamed_width();
-    test_navigation_focus_visible();
     a.texture_destroy(a.user, t);
     b.texture_destroy(b.user, t);
 }
@@ -18112,6 +19047,109 @@ static void test_sw_incremental(void) {
     cui_destroy(ui);
     cui_sw_destroy(inc_a); cui_sw_destroy(inc_b);
     free(A); free(B);
+}
+
+typedef struct { int kind; int frame; bool hl; float clip_w; } sb_ctx;
+static void build_sb(cui_ctx *ui, void *u) {
+    sb_ctx *s = u;
+    char buf[96];
+    cui_column(ui, .pad = 8, .gap = 8, .bg = CUI_COLOR_BACKGROUND, .width = CUI_FILL, .height = CUI_FILL) {
+        cui_heading(ui, "Scroll blit", 3);
+        if (s->kind == 3) {
+            cui_box(ui, .border = 1, .radius = 12, .pad = 0, .bg = CUI_COLOR_SURFACE, .clip = true, .width = CUI_FILL, .height = CUI_FILL) {
+                cui_scroll(ui, .id = "list", .pad = 6, .gap = 4, .width = CUI_FILL, .height = CUI_FILL) {
+                    for (int i = 0; i < 60; i++) {
+                        snprintf(buf, sizeof buf, "Card row %d sample text", i);
+                        cui_label(ui, buf);
+                    }
+                }
+            }
+        } else {
+            cui_scroll(ui, .id = "list", .pad = 6, .gap = 4, .width = CUI_FILL, .height = CUI_FILL, .fade_edges = (s->kind == 5)) {
+                for (int i = 0; i < 60; i++) {
+                    bool hl = s->kind == 1 && s->hl && (i % 7) == 2;
+                    cui_row(ui, .gap = 6, .pad = 4, .bg = hl ? CUI_COLOR_ACCENT : (cui_color){ 0 }, .radius = 4) {
+                        snprintf(buf, sizeof buf, "Row %d quick brown fox", i);
+                        cui_label(ui, buf);
+                        if (s->kind == 1 && i == 6) {
+                            snprintf(buf, sizeof buf, "f%d", s->frame);
+                            cui_label(ui, buf);
+                        }
+                        if (s->kind == 2 && (i % 4) == 1) {
+                            cui_box(ui, .width = CUI_PX(s->clip_w), .height = CUI_PX(20), .clip = true) {
+                                cui_box(ui, .width = CUI_PX(300)) { cui_label(ui, "WWWWWWWWWWWWWWWWWWWW"); }
+                            }
+                        }
+                    }
+                }
+            }
+            if (s->kind == 1 || s->kind == 2) cui_secondary(ui, "Footer");
+        }
+    }
+}
+static void test_sw_scroll_blit(void) {
+    printf("software renderer: scroll-blit matches full repaint across scales and content changes\n");
+    static const float scales[] = { 1.0f, 2.0f };
+    int W_log = 400, H_log = 300;
+    for (int si = 0; si < 2; si++) {
+        float sc = scales[si];
+        int W = (int)(W_log * sc), H = (int)(H_log * sc);
+        unsigned char *A = malloc((size_t)W * H * 4);
+        unsigned char *B = malloc((size_t)W * H * 4);
+        CHECK(A && B);
+        for (int kind = 0; kind <= 5; kind++) {
+            if (kind == 5 && si > 0) continue;
+            inc_a = cui_sw_create(); inc_b = cui_sw_create();
+            cui_sw_set_threads(inc_a, 1);
+            cui_sw_set_threads(inc_b, 1);
+            cui_sw_set_incremental(inc_a, true);
+            cui_renderer_iface r = { NULL, inc_create, inc_update, inc_destroy };
+            cui_ctx *ui = cui_create(&(cui_ctx_desc){ .renderer = r, .theme = CUI_THEME_LIGHT });
+            cui_set_viewport(ui, (float)W_log, (float)H_log, sc);
+            sb_ctx s = { kind, 0, false, 80.0f };
+            cui_input_mouse_move(ui, 200.0f, 150.0f);
+            int mismatches = 0, consec_hints = 0, prev_hinted = 0, any_hints = 0, moved = 0;
+            bool trailing_empty = false;
+            for (int f = 0; f < 144; f++) {
+                s.frame = f;
+                /* wheel bursts with pauses, so frames without a hint come between frames with one */
+                if (kind != 4 && f >= 4 && (f % 24) < 3)
+                    cui_input_scroll(ui, 0, (f % 72) < 48 ? -2.0f : 1.5f);
+                /* the highlight also changes in frames without a hint: a cache older than the last
+                 * frame would hold the rows as they were before */
+                if (kind == 1 && ((f % 5) == 0 || !prev_hinted)) s.hl = !s.hl;
+                /* the clip changes by less than a glyph, so only the clip tells the frames apart */
+                if (kind == 2) s.clip_w = 70.0f + (float)((f * 7) % 13) * 1.3f;
+                cui_begin_frame(ui, 1.0f / 60.0f);
+                build_sb(ui, &s);
+                cui_end_frame(ui);
+                const cui_draw_data *dd = cui_get_draw_data(ui);
+                if (dd->command_count > 0 && dd->commands[dd->command_count - 1].index_count == 0)
+                    trailing_empty = true;
+                int hinted = dd->scroll_blit_count > 0 ? 1 : 0;
+                any_hints += hinted;
+                if (hinted && prev_hinted) consec_hints++;
+                prev_hinted = hinted;
+                cui_sw_render(inc_a, dd, A, W, H, W * 4, CUI_SW_RGBA);
+                cui_sw_render(inc_b, dd, B, W, H, W * 4, CUI_SW_RGBA);
+                /* Untouched tiles persist across frames. Inspect movement without injecting
+                 * a marker that might survive in the source tile after its pixels move. */
+                int shift;
+                float moved_share;
+                cui__sw_last_stats(inc_a, &shift, NULL, &moved_share);
+                if (hinted && shift == -dd->scroll_blits[0].dy_px && moved_share > 0) moved++;
+                if (memcmp(A, B, (size_t)W * H * 4) != 0) mismatches++;
+            }
+            CHECK(mismatches == 0);
+            CHECK(!trailing_empty);
+            if (kind == 0) CHECK(consec_hints > 0);
+            if (kind <= 2) CHECK(moved > 0);
+            if (kind == 4 || kind == 5) CHECK(any_hints == 0);
+            cui_destroy(ui);
+            cui_sw_destroy(inc_a); cui_sw_destroy(inc_b);
+        }
+        free(A); free(B);
+    }
 }
 
 /* ---- software renderer: empty textures and updates that hang over an edge ---- */
@@ -20004,6 +21042,7 @@ int main(void) {
     test_scroll_reveal();
     test_canvas_wheel();
     test_image_update();
+    test_image_load_memory();
     test_canvas_frame_alloc();
     test_focus_scope();
     test_focus_scope_canvas();
@@ -20023,6 +21062,21 @@ int main(void) {
     test_range_slider_context_menu();
     test_swipe();
     test_scroll_swipe();
+    test_multi_disabled_keys();
+    for (int all = 0; all < 2; ++all) {
+        test_multi_header_keys(CUI_KEY_ENTER, all, false);
+        test_multi_header_keys(CUI_KEY_SPACE, all, false);
+        test_multi_header_keys(CUI_KEY_ENTER, all, true);
+        test_multi_header_keys(CUI_KEY_SPACE, all, true);
+    }
+    /* The fixture adds one scope. At 32 the exit animation cannot push another. */
+    for (int depth = 0; depth <= 31; depth += 31) {
+        test_multi_closing_keys(CUI_KEY_ENTER, depth);
+        test_multi_closing_keys(CUI_KEY_SPACE, depth);
+        test_model_keys(false, false, depth);
+        test_model_keys(true, false, depth);
+    }
+    test_model_keys(false, true, 0);
     test_scroll_pickers();
     test_date_math();
     test_strings();
@@ -20030,6 +21084,11 @@ int main(void) {
     test_calendar_years();
     test_date_picker_reopens_on_days();
     test_pickers();
+    test_multi_search_space(false);
+    test_multi_search_space(true);
+    test_multi_pending_focus();
+    test_multi_search_focus();
+    test_select_search_focus();
     test_disabled_file_drop();
 #ifdef CUI_TEST_WINDOWS_IMAGE_PATH
     test_windows_image_path();
@@ -20039,6 +21098,8 @@ int main(void) {
     test_picker_focus_ring();
     test_color_picker_model_update();
     test_picker_focus_keeps_content();
+    test_hover_zero_start();
+    test_hover_hold();
     test_disclosure();
     test_toc_positions();
     test_expandable_focus();
@@ -20110,6 +21171,7 @@ int main(void) {
     test_month();
     test_tour();
     test_photo();
+    test_carousel_controls();
     test_wheel_in_moved_node();
     test_files();
     test_fs_list_full_names();
@@ -20119,6 +21181,7 @@ int main(void) {
     test_renderer_move();
     test_atlas_wide_glyph();
     test_sw_incremental();
+    test_sw_scroll_blit();
     test_sw_texture_edges();
     test_emoji_release();
     test_emoji_text();
@@ -20153,6 +21216,7 @@ int main(void) {
     test_media();
     test_viz();
     test_large_chart_ranges();
+    test_donut_shorter_list();
     test_motion();
     test_activity_bar();
     test_activity_bar_fold();
@@ -20162,10 +21226,16 @@ int main(void) {
     test_running_task_motion();
     test_running_job_motion();
     test_tabs_initial_reveal();
+    test_tabs_badges_and_size();
+    test_tabs_badge_squeezed();
     test_tab_step();
+    test_stepper_width_isolation();
+    test_pagination_unnamed_width();
+    test_navigation_focus_visible();
     test_ai();
     test_composer_focus();
     test_composer_toolbar();
+    test_system_cjk_fallback();
     test_text_capacity();
     test_dialog();
     test_dialog_escape_after_edit();
@@ -20173,6 +21243,8 @@ int main(void) {
     test_dialog_drag();
     test_dialog_resize();
     test_dialog_resize_footer_and_window();
+    test_dialog_moved_contents();
+    test_dialog_dragged_paint();
     test_menu();
     test_focus_id();
     test_focus_trap();

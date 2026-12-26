@@ -51,7 +51,7 @@ An idle CUI app costs nothing: with no input and nothing animating, `cui_needs_r
 | `cui_input_mouse_leave(ui)` | The pointer left the window |
 | `cui_input_scroll(ui, dx, dy)` | In lines. Positive `dy` is the wheel moving up, toward the top of the content. Trackpads: pixels / 44 |
 | `cui_input_key(ui, key, down, mods)` | `CUI_KEY_*` and `CUI_MOD_SHIFT`, `CTRL`, `ALT`, `SUPER`. Send key repeats as additional presses |
-| `cui_input_text(ui, utf8)` | Typed characters after keyboard layout and IME processing |
+| `cui_input_text(ui, utf8)` | Typed characters after keyboard layout and IME processing. ASCII control characters (below 32, and 127) are left out: send Enter, Tab and the like with `cui_input_key` |
 | `cui_input_focus(ui, focused)` | Window focus changes |
 
 ### Component input
@@ -60,6 +60,8 @@ An idle CUI app costs nothing: with no input and nothing animating, `cui_needs_r
 An observer can handle pointer motion, buttons, scrolling and focus changes
 while returning false so CUI controls still receive the same input. A hook
 that returns true owns delivery. Copy any text kept beyond the callback.
+Text events hold no ASCII control characters, so read Enter, Tab, Backspace,
+Escape and Delete from their key events.
 
 A host that queues input can replay its pointer events through the normal
 entry points. For key, text and focus events, call `cui_dispatch_input` after
@@ -93,7 +95,7 @@ cui_set_platform(ui, &(cui_platform_iface){
 
 CUI calls `set_text_input_rect` every frame a text field has focus, with the caret in window points (top-left origin, one line tall). Place the input method's composition and candidate windows there; the built-in Win32, Cocoa, X11 and SDL2 backends and the docs site do.
 
-A window without the system's title bar, whose content draws one with `cui_title_bar`, needs two more hooks. `window_frame` writes whether the window is maximized and whether it can be resized, and returns true while the system's title bar is gone; without the hook, or when it returns false, `cui_title_bar` is a bar without window buttons. `window_button` carries out a click on minimize, maximize, restore or close. To move the window, the platform asks `cui_title_bar_hit_test(ui, x, y)` with a point in window points, for example in `WM_NCHITTEST` on Windows: `CUI_TITLE_BAR_CAPTION` is the bar's empty space and its title, which move the window and maximize it on a double click, `CUI_TITLE_BAR_MAXIMIZE` is the maximize button, where Windows 11 opens its snap layouts, and `CUI_TITLE_BAR_NONE` is everything else, the controls in the bar, a popup over it, and any point while a control is being dragged. The built-in Win32 backend sets both hooks when the app asks for `cui_app_desc.custom_title_bar`.
+A window without the system's title bar, whose content draws one with `cui_title_bar`, needs two more hooks. `window_frame` writes whether the window is maximized (true for a fullscreen one too, so the bar shows Restore) and whether it can be resized, and returns true while the system's title bar is gone; without the hook, or when it returns false, `cui_title_bar` is a bar without window buttons. `window_button` carries out a click on minimize, maximize, restore or close. To move the window, the platform asks `cui_title_bar_hit_test(ui, x, y)` with a point in window points, for example in `WM_NCHITTEST` on Windows: `CUI_TITLE_BAR_CAPTION` is the bar's empty space and its title, which move the window and maximize it on a double click, `CUI_TITLE_BAR_MAXIMIZE` is the maximize button, where Windows 11 opens its snap layouts, and `CUI_TITLE_BAR_NONE` is everything else, the controls in the bar, a popup over it, and any point while a control is being dragged. The built-in Win32 backend sets both hooks when the app asks for `cui_app_desc.custom_title_bar`.
 
 Useful queries for your app: `cui_wants_keyboard` (a text field has focus), `cui_wants_mouse` (the pointer is over the UI), `cui_get_cursor`.
 
@@ -274,17 +276,17 @@ CUI is built to stay small. Measured with GCC, `-DCMAKE_BUILD_TYPE=MinSizeRel`, 
 
 | | Size |
 |---|---|
-| Whole library (about 210 components, both renderers, X11 backend, fonts) | about 1,130 KB |
-| of which embedded fonts (Inter, Geist, Geist Mono, 211 Lucide icons) | 95 KB, compressed |
-| `examples/hello` on Linux, whole executable | about 250 KB |
-| `examples/hello.exe` on Windows (MinGW, linked with `-flto`), whole executable | about 300 KB |
-| `examples/assistant`, an AI chat app | about 360 KB |
-| `examples/gallery`, every component in use | about 1,140 KB |
+| Whole library (about 210 components, both renderers, X11 backend, fonts) | about 1,300 KB |
+| of which embedded fonts (Inter, Geist, Geist Mono, 168 Lucide icons) | 95 KB, compressed |
+| `examples/hello` on Linux, whole executable | about 270 KB |
+| `examples/hello.exe` on Windows (MinGW, linked with `-flto`), whole executable | about 350 KB |
+| `examples/assistant`, an AI chat app | about 400 KB |
+| `examples/gallery`, every component in use | about 1,290 KB |
 
 What keeps it small:
 
 - The library is compiled with one section per function, so the linker can drop everything your app never calls. Turn that on in your own executable for release builds: `-Wl,--gc-sections` (GCC and Clang on Linux), `-Wl,-dead_strip` (macOS), `/OPT:REF /OPT:ICF` (MSVC). The examples already do.
-- **MinGW:** its linker cannot drop single functions (every function has an unwind record, and it keeps them all), so it keeps whole files. Release builds of CUI also carry link-time optimization data, so link your app with `-flto` (or set `CMAKE_INTERPROCEDURAL_OPTIMIZATION`) and only what you call remains: `assistant.exe` is 420 KB that way and 740 KB without. Without `-flto` everything still links and works, only bigger.
+- **MinGW:** its linker cannot drop single functions (every function has an unwind record, and it keeps them all), so it keeps whole files. Release builds of CUI also carry link-time optimization data, so link your app with `-flto` (or set `CMAKE_INTERPROCEDURAL_OPTIMIZATION`) and only what you call remains: `assistant.exe` is 480 KB that way and 870 KB without. Without `-flto` everything still links and works, only bigger.
 - Release builds on Linux and BSD leave out unwind tables (6 to 7% of an app; CUI is C and throws nothing). `-DCUI_KEEP_UNWIND_TABLES=ON` keeps them, for backtraces from release builds or C++ exceptions thrown through CUI callbacks.
 - The embedded fonts are stored as DEFLATE streams (about 48% smaller) and unpacked into memory once, when a context is created (about 1.5 ms).
 - Parts only some apps use (color emoji, the file browser, the terminal, the image decoder) are reached only from their own components; the core never calls into those files directly, so even a linker that keeps whole files leaves them out of an app that does not use them.
@@ -346,7 +348,27 @@ static const cui_strings es = {
 cui_set_strings(ui, &es);
 ```
 
-The date picker, date range picker, calendar, month and week calendars, gantt, calendar heatmap and file browser read the table. A component option that names its own words (the month calendar's `month_names`, the tour's button labels) wins over it. The order of day, month and year in a date stays the English one for now, and the date range picker's preset names ("Last 7 days") are not in the table yet. The English names live in one small file that only these components link, so an app without them pays nothing.
+The date picker, date range picker, calendar, month and week calendars, gantt, calendar heatmap, file browser, schedule picker, time histogram, uptime bars, and trace/flame clock rulers read the table. A component option that names its own words (the month calendar's `month_names`, the tour's button labels) wins over it. Set `.day_first = true` to write dates day before month (`"15 Nov"`, `"15 Nov 2025"`, `"Sat, 15 Nov"`) across all date-showing components instead of the default month-first order (`"Nov 15"`, `"Nov 15, 2025"`, `"Sat, Nov 15"`). The date range picker's preset names ("Last 7 days") are not in the table yet. The English names live in one small file that only these components link, so an app without them pays nothing.
+
+### Chinese, Japanese and Korean text
+
+The built-in fonts have Latin glyphs only. `cui_font_add_system_fallback(ui)` loads the CJK face the system has and makes it a fallback of the body, medium, display and mono roles; it returns the font, or -1 when the system has none, and loads nothing in that case. `cui_ctx_desc.load_system_cjk` does the same when the context is created:
+
+```c
+cui_ctx *ui = cui_create(&(cui_ctx_desc){ .load_system_cjk = true });
+```
+
+An app that runs through `cui_app` sets `cui_app_desc.load_system_cjk` instead.
+
+Faces are probed in this order, and the first one that exists wins:
+
+| Platform | Faces, in the order they are probed |
+|---|---|
+| Windows | `%WINDIR%\Fonts\msyh.ttc` (Microsoft YaHei), `msyh.ttf`, `simhei.ttf` (SimHei), `simsun.ttc` (SimSun) |
+| macOS | PingFang, STHeiti Light, Arial Unicode |
+| Linux | Noto Sans CJK (`fonts-noto-cjk`, and Arch's `/usr/share/fonts/noto-cjk`), WenQuanYi Micro Hei, WenQuanYi Zen Hei, AR PL UMing |
+
+Nothing is loaded when none of them exists. Loading stays off by default because the face takes as much memory as its file, 17 to 20 MB for these, and reading it adds a few milliseconds to startup (about 9 for Noto Sans CJK on a Linux desktop), which an app that never draws CJK should not pay. Each call loads the face again, so call it once. It falls back from the roles as they are when it runs, so a context made with `CUI_NO_DEFAULT_FONTS` or `no_default_fonts` loads nothing from `load_system_cjk`: set a role of your own with `cui_font_set_role` first and call `cui_font_add_system_fallback` after creating the context. Fallbacks are looked up in the order they were added, so a face added earlier wins: `cui_font_add_fallback` before `cui_font_add_system_fallback` puts your own face first, for a serif CJK font or a specific typeface, and one added after it only fills the glyphs the system face lacks. The system face is read even when a face added earlier wins, so an app that ships its own CJK face does not need it. A font keeps at most four fallbacks, so a role that already has four ignores the system face and keeps them. A `NotoSansCJK-Regular.ttc` holds several faces and its first is the Japanese one, so Chinese text that goes through it takes Japanese glyph forms; load a Chinese face of your own when the forms matter.
 
 ### System fonts for other scripts
 

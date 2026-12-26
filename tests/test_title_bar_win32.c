@@ -1,8 +1,9 @@
 /* The Win32 frame of a window whose app draws the title bar (cui_app_desc.custom_title_bar):
  * no system caption, the sizing border on every side, the content's size and the smallest size,
- * a maximized window that fills the work area, and a window without the option that keeps the
- * system's title bar. With cui_title_bar drawn: the caption moves the window and a double click
- * maximizes it, the maximize button is the snap layouts' target, and the window buttons work.
+ * a maximized window that fills the work area, a fullscreen one that fills the monitor, and a
+ * window without the option that keeps the system's title bar. With cui_title_bar drawn: the
+ * caption moves the window and a double click maximizes it, the maximize button is the snap
+ * layouts' target, and the window buttons work.
  *   cui_test_title_bar_win32
  * The window's messages are sent to it directly, so the pointer's real position does not
  * matter. */
@@ -157,6 +158,45 @@ static void fixed_window(void) {
     cui_app_destroy(app);
 }
 
+/* Fullscreen covers the monitor without any frame, whatever the frame is changed to meanwhile,
+ * and the window comes back as it was. */
+static void fullscreen_window(bool custom, bool fixed) {
+    cui_app *app = open_window(custom, fixed);
+    if (!app) { expect(false, "open a window to make fullscreen"); return; }
+    printf("fullscreen: %s, %s title bar\n", fixed ? "fixed-size" : "resizable", custom ? "custom" : "system");
+    HWND hwnd = cui_app_native_window(app);
+    settle(app, 0.3);
+    RECT in = content(hwnd), now;
+    LONG style = GetWindowLongW(hwnd, GWL_STYLE);
+    MONITORINFO mi = { .cbSize = sizeof mi };
+    GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi);
+
+    cui_app_fullscreen(app);
+    expect(cui_app_window_state(app) == CUI_WINDOW_FULLSCREEN, "fullscreen at once");
+    settle(app, 0.3);
+    now = content(hwnd);
+    expect(EqualRect(&now, &mi.rcMonitor), "the content fills the monitor");
+    expect(hit(hwnd, 1, 1) == HTCLIENT && hit(hwnd, now.right / 2, 1) == HTCLIENT, "no edge sizes the window");
+    SendMessageW(hwnd, WM_SYSCOMMAND, SC_MAXIMIZE, 0);
+    SendMessageW(hwnd, WM_SYSCOMMAND, SC_MOVE, 0);
+    expect(!IsZoomed(hwnd), "the system menu neither maximizes nor moves it");
+    SetWindowPos(hwnd, NULL, 10, 10, 640, 480, SWP_NOZORDER | SWP_NOACTIVATE);
+    SendMessageW(hwnd, WM_DISPLAYCHANGE, 32, MAKELPARAM(640, 480));
+    now = content(hwnd);
+    expect(EqualRect(&now, &mi.rcMonitor), "after a display change it fills the monitor again");
+    expect(cui_app_set_custom_title_bar(app, !custom), "switch the title bar while fullscreen");
+    settle(app, 0.3);
+    now = content(hwnd);
+    expect(EqualRect(&now, &mi.rcMonitor) && cui_app_custom_title_bar(app) == !custom, "still the whole monitor");
+    expect(cui_app_set_custom_title_bar(app, custom), "and back");
+
+    cui_app_restore(app);
+    expect(reach(app, CUI_WINDOW_NORMAL), "restore from fullscreen");
+    now = content(hwnd);
+    expect(EqualRect(&now, &in) && GetWindowLongW(hwnd, GWL_STYLE) == style, "the content and the frame are what they were");
+    cui_app_destroy(app);
+}
+
 static void system_title_bar(void) {
     cui_app *app = open_window(false, false);
     if (!app) { expect(false, "open a window without custom_title_bar"); return; }
@@ -178,9 +218,11 @@ typedef struct {
     cui_app *app;
     HWND hwnd;
     cui_rect tool;
+    cui_id tool_id;
     int clicks;
 } bar_window;
 
+/** Draw the two title bar segments and record the tool button for input checks. */
 static void bar_frame(bar_window *w) {
     cui_ctx *ui = cui_app_ui(w->app);
     cui_vec2 size = cui_app_size(w->app);
@@ -198,6 +240,7 @@ static void bar_frame(bar_window *w) {
                 cui_spacer(ui);
                 if (cui_button(ui, "Tool", .size = CUI_SIZE_SM)) w->clicks++;
                 w->tool = cui_last_rect(ui);
+                w->tool_id = cui_last_id(ui);
             }
         }
     }
@@ -296,7 +339,7 @@ static void use_window_buttons(bar_window *w, POINT side, POINT caption) {
     expect(!IsZoomed(w->hwnd), "a double click on the main segment restores");
 }
 
-/* Close turns red under the pointer, and a click on it closes the window. */
+/** Check the close button's hover color, focus retention and default close behavior. */
 static void close_window(bar_window *w) {
     POINT close = bar_point(w, cui_app_size(w->app).x - 12, 18);
     send_mouse(w, WM_MOUSEMOVE, 0, close);
@@ -310,6 +353,15 @@ static void close_window(bar_window *w) {
         expect(px[0] > px[1] + 40 && px[0] > px[2] + 40, "close is red under the pointer");
     }
     free(pixels);
+    cui_ctx *ui = cui_app_ui(w->app);
+    cui_focus_id(ui, w->tool_id);
+    bar_frame(w);
+    expect(w->tool_id && cui_focused_id(ui) == w->tool_id, "the tool has keyboard focus");
+    cui_app_set_intercept_close(w->app, true);
+    bar_click(w, close);
+    expect(cui_app_close_requested(w->app), "with interception, the close button asks the app");
+    expect(cui_focused_id(ui) == w->tool_id, "intercepting close keeps keyboard focus on the tool");
+    cui_app_set_intercept_close(w->app, false);
     bar_click(w, close);
     expect(!cui_app_frame(w->app), "the close button closes the window");
 }
@@ -340,6 +392,13 @@ static void title_bar_window(bool fixed) {
     expect(w.clicks == 0 && bar_hit(&w, caption) == HTCAPTION, "released away from the control: no click, the caption again");
     bar_click(&w, tool);
     expect(w.clicks == 1, "a click on the control");
+
+    cui_app_fullscreen(w.app);
+    bar_settle(&w);
+    expect(bar_hit(&w, caption) == HTCLIENT, "fullscreen: the bar does not move the window");
+    cui_app_restore(w.app);
+    bar_settle(&w);
+    expect(bar_hit(&w, caption) == HTCAPTION, "restored, it does again");
 
     if (fixed) {
         expect(find_maximize(&w, NULL).x < 0, "fixed size: no maximize button");
@@ -550,6 +609,9 @@ int main(void) {
     loop_window(true);
     resizable_window();
     fixed_window();
+    fullscreen_window(true, false);
+    fullscreen_window(false, false);
+    fullscreen_window(true, true);
     system_title_bar();
     title_bar_window(false);
     title_bar_window(true);

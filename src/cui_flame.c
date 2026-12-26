@@ -12,6 +12,7 @@
  * The trace viewer (lanes of such rows) and the network waterfall share the
  * ruler, the colors and the bars; they are at the end of the file. */
 #include "cui_internal.h"
+#include <time.h>
 
 #define CUI__FL_RULER 24.0f    /* time ruler along the top */
 #define CUI__FL_ROW   20.0f    /* default row height (bars are a point shorter) */
@@ -47,6 +48,8 @@ typedef struct {
     cui__fl_item *items; int n, cap;
     bool has_sel; cui__fl_item sel;
     double t0, t1, origin;
+    double epoch;              /* NAN: the ruler counts durations from origin; else time 0 is this Unix time and it reads the clock */
+    bool utc;                  /* the clock in UTC instead of local time */
     float row_h, scroll, content_h, focus;
     bool empty;
 } cui__fl_paint;
@@ -174,10 +177,76 @@ const char *cui__fl_tick(cui_ctx *ui, double t, double step) {
     return cui__frame_printf(ui, "%s", buf);
 }
 
+/* Calendar time of Unix second `secs`, local or UTC; false where some platform's time_t or
+ * struct tm cannot hold it (a 32-bit time_t, or past the year 3000), and on Windows before
+ * 1970, which gmtime_s and localtime_s refuse. */
+static bool cui__fl_localtime(double secs, bool utc, struct tm *out) {
+    memset(out, 0, sizeof *out);
+#if defined(_WIN32)
+    double lo = 0.0;
+#else
+    double lo = sizeof(time_t) < 8 ? -2147483648.0 : -62135596800.0;
+#endif
+    double hi = sizeof(time_t) < 8 ? 2147483647.0 : 32535215999.0;
+    if (!isfinite(secs) || secs < lo || secs > hi) return false;
+    time_t s = (time_t)secs;
+#if defined(_WIN32)
+    return (utc ? gmtime_s(out, &s) : localtime_s(out, &s)) == 0;
+#else
+    return (utc ? gmtime_r(&s, out) : localtime_r(&s, out)) != NULL;
+#endif
+}
+
+/* A clock tick: time `t` (Unix seconds) in local time or UTC, as precise as the step needs: "14:05:30.250"
+ * (microseconds below a millisecond step), "14:05:30", "14:05", a day's start and whole days as
+ * "Sat, Nov 15" (or "Sat, 15 Nov" with cui_strings.day_first), steps of 20 days or more as
+ * "Nov 15, 2025" (or "15 Nov 2025"). Dates use the shared formatters and names from cui_set_strings.
+ * Returns "" when `t` cannot be broken down into a local calendar time. */
+const char *cui__fl_clock_tick(cui_ctx *ui, double t, double step, bool utc) {
+    /* round to the step's precision first, so 1.9996 s on a millisecond step reads 00:00:02.000 */
+    long long unit = step >= 1 ? 1 : step >= 1e-3 ? 1000 : 1000000;
+    double whole = floor(t), frac = isfinite(t) ? round((t - whole) * (double)unit) : 0;
+    if (frac >= (double)unit) { whole += 1; frac = 0; }
+    struct tm tm;
+    if (!cui__fl_localtime(whole, utc, &tm)) return "";
+    if (step < 1)
+        return cui__frame_printf(ui, "%02d:%02d:%02d.%0*lld", tm.tm_hour, tm.tm_min, tm.tm_sec, unit == 1000 ? 3 : 6, (long long)frac);
+    if (step < 60) return cui__frame_printf(ui, "%02d:%02d:%02d", tm.tm_hour, tm.tm_min, tm.tm_sec);
+    if (step >= 20 * 86400) return cui__date_mdy(ui, tm.tm_mon, tm.tm_mday, tm.tm_year + 1900);
+    if (step >= 86400 || (tm.tm_hour == 0 && tm.tm_min == 0 && tm.tm_sec == 0))
+        return cui__frame_printf(ui, "%s, %s", cui__weekday_short(ui, (tm.tm_wday + 6) % 7), cui__date_md(ui, tm.tm_mon, tm.tm_mday));
+    return cui__frame_printf(ui, "%02d:%02d", tm.tm_hour, tm.tm_min);
+}
+
+/* the label of tick q: a duration from origin, or with an epoch the clock time it falls on */
+static const char *cui__fl_label(cui_ctx *ui, double q, double step, double origin, double epoch, bool utc) {
+    if (!isnan(epoch)) {
+        const char *lbl = cui__fl_clock_tick(ui, epoch + origin + q * step, step, utc);
+        if (*lbl) return lbl;
+    }
+    return cui__fl_tick(ui, q * step, step);
+}
+
+/* With an epoch, ticks fall on the clock: they count from the midnight (local or UTC) before
+ * `origin` (the first span), so a 6 h step reads 00:00, 06:00, 12:00 and a 2 d step keeps its
+ * days while the view pans; a daylight-saving change in view shifts the ticks after it by an
+ * hour. False when that midnight cannot be worked out: the ruler then counts durations. */
+bool cui__fl_clock_origin(double origin, double epoch, bool utc, double *out) {
+    struct tm tm;
+    if (!cui__fl_localtime(floor(epoch + origin), utc, &tm)) return false;
+    if (utc) { *out = floor((epoch + origin) / 86400) * 86400 - epoch; return true; }
+    tm.tm_hour = tm.tm_min = tm.tm_sec = 0;
+    tm.tm_isdst = -1;
+    time_t mid = mktime(&tm);
+    if (mid == (time_t)-1) return false;
+    *out = (double)mid - epoch;
+    return true;
+}
+
 /* The time ruler: ticks a nice step apart with their labels, inside `rr` (its bottom edge is the
  * baseline), and grid lines `grid_h` tall below it. Time t sits at px0 + (t - t0) * pw / (t1 - t0);
- * labels count from `origin`. Returns the step. */
-double cui__fl_ruler_step(cui_ctx *ui, float pw, double t0, double t1, double origin) {
+ * labels count from `origin`, or with an epoch (not NAN) read the clock. Returns the step. */
+static double cui__fl_ruler_step_ex(cui_ctx *ui, float pw, double t0, double t1, double origin, double epoch, bool utc) {
     double range = t1 - t0;
     float k = (float)(pw / range);
     float fs = cui__fs(ui, ui->theme.text_xs);
@@ -193,11 +262,14 @@ double cui__fl_ruler_step(cui_ctx *ui, float pw, double t0, double t1, double or
         float lw = 0;
         bool many = !(last - first <= 200) || !(fabs(first) < 4e15 && fabs(last) < 4e15);
         for (long long i = 0, n = many || last < first ? -1 : (long long)(last - first); i <= n; i++)
-            lw = fmaxf(lw, cui__text_width(ui, CUI_FONT_BODY, fs, cui__fl_tick(ui, (first + (double)i) * step, step), -1, true));
+            lw = fmaxf(lw, cui__text_width(ui, CUI_FONT_BODY, fs, cui__fl_label(ui, first + (double)i, step, origin, epoch, utc), -1, true));
         if (!many && (float)(step * k) >= lw + 16) break;
         step = cui__fl_step(step * 1.01);   /* the next step up: 1, 2, 5, 10 ... 30 s, 1 min, 2 min ... */
     }
     return step;
+}
+double cui__fl_ruler_step(cui_ctx *ui, float pw, double t0, double t1, double origin) {
+    return cui__fl_ruler_step_ex(ui, pw, t0, t1, origin, NAN, false);
 }
 
 /* Where tick q of a ruler `step` apart sits: from the tick's offset from the origin, so a view
@@ -207,10 +279,12 @@ float cui__fl_tick_x(float px0, double k, double t0, double origin, double q, do
     return px0 + (float)((q * step - (t0 - origin)) * k);
 }
 
-static double cui__fl_ruler(cui_ctx *ui, cui_rect rr, float px0, float pw, double t0, double t1, double origin, float grid_h) {
+static double cui__fl_ruler(cui_ctx *ui, cui_rect rr, float px0, float pw, double t0, double t1, double origin, double epoch, bool utc,
+                            float grid_h) {
     float k = (float)(pw / (t1 - t0));
     float fs = cui__fs(ui, ui->theme.text_xs);
-    double step = cui__fl_ruler_step(ui, pw, t0, t1, origin);
+    if (!isnan(epoch) && !cui__fl_clock_origin(origin, epoch, utc, &origin)) epoch = NAN;
+    double step = cui__fl_ruler_step_ex(ui, pw, t0, t1, origin, epoch, utc);
     double first = ceil((t0 - origin) / step - 1e-9);
     double last = floor((t1 - origin) / step + 1e-9);
     float fh = cui__font_line_height(ui, CUI_FONT_BODY, fs);
@@ -221,7 +295,7 @@ static double cui__fl_ruler(cui_ctx *ui, cui_rect rr, float px0, float pw, doubl
         float x = floorf(cui__fl_tick_x(px0, k, t0, origin, q, step));
         if (grid_h > 0) cui_draw_rect(ui, (cui_rect){ x, rr.y + rr.h + 1, 1, grid_h }, CUI_CORNERS(0), grid);
         cui_draw_rect(ui, (cui_rect){ x, rr.y + rr.h - 5, 1, 5 }, CUI_CORNERS(0), CUI_C(ui, BORDER_STRONG));
-        const char *lbl = cui__fl_tick(ui, q * step, step);
+        const char *lbl = cui__fl_label(ui, q, step, origin, epoch, utc);
         float lw = cui__text_width(ui, CUI_FONT_BODY, fs, lbl, -1, true);
         if (x + 4 + lw <= rr.x + rr.w - 6)
             cui__draw_text_line(ui, CUI_FONT_BODY, fs, x + 4, rr.y + (rr.h - 4 - fh) * 0.5f, CUI_C(ui, TEXT_MUTED), lbl, -1, true);
@@ -295,7 +369,7 @@ static void cui__paint_flame(cui_ctx *ui, cui_node *n, void *data) {
     cui_corners rc = { rad - 1, rad - 1, 0, 0 };
     cui_draw_rect(ui, (cui_rect){ r.x, r.y, r.w, CUI__FL_RULER }, rc, CUI_C(ui, SURFACE_MUTED));
     cui_draw_rect(ui, (cui_rect){ r.x, r.y + CUI__FL_RULER, r.w, 1 }, CUI_CORNERS(0), CUI_C(ui, BORDER));
-    if (k > 0) cui__fl_ruler(ui, (cui_rect){ r.x, r.y, r.w, CUI__FL_RULER }, px0, pw, p->t0, p->t1, p->origin, r.h - CUI__FL_RULER - 2);
+    if (k > 0) cui__fl_ruler(ui, (cui_rect){ r.x, r.y, r.w, CUI__FL_RULER }, px0, pw, p->t0, p->t1, p->origin, p->epoch, p->utc, r.h - CUI__FL_RULER - 2);
     /* rows */
     cui_push_clip(ui, body);
     for (int i = 0; i < p->n; i++) cui__fl_bar(ui, p, &p->items[i], px0, k, body_y, body, false);
@@ -330,6 +404,7 @@ typedef struct {
 
 static int cui__fl_hit(const cui__fl_ctx *c, const cui_flame_view *v, float mx, float my) {
     if (c->n == 0 || c->plot_w <= 0) return -1;
+    if (my < c->body_y - CUI__FL_PADY || my > c->body_y + c->body_h + CUI__FL_PADY) return -1;
     float yy = my - c->body_y + v->scroll;
     if (yy < 0 || mx < c->plot_x - 1 || mx > c->plot_x + c->plot_w + 1) return -1;
     int d = (int)floorf(yy / c->row_h);
@@ -347,6 +422,16 @@ static int cui__fl_hit(const cui__fl_ctx *c, const cui_flame_view *v, float mx, 
     if (k >= lo && t - c->s[k].end <= bd) { bd = t - c->s[k].end; best = k; }
     if (k + 1 < hi && c->s[k + 1].start - t <= bd) best = k + 1;
     return best;
+}
+
+/* time under pointer `mx` across `[plot_x, plot_x + plot_w]`, clamped to `[t0, t1]` */
+static bool cui__fl_hover_time(float mx, float plot_x, float plot_w, double t0, double t1, double *out) {
+    if (!(plot_w > 0) || !(t1 > t0) || !isfinite(t0) || !isfinite(t1)) return false;
+    double u = CUI_CLAMP((double)(mx - plot_x) / plot_w, 0.0, 1.0);
+    double t = t0 + u * (t1 - t0);
+    if (!isfinite(t)) return false;
+    *out = t;
+    return true;
 }
 
 static void cui__fl_clamp(const cui__fl_ctx *c, cui_flame_view *v, double min_range) {
@@ -653,6 +738,8 @@ static cui__fl_paint *cui__flf_build_panel(cui__flf *f, int *node) {
     memset(p, 0, sizeof *p);
     p->st = f->st; p->sid = cui_is_disabled(ui) ? 0 : f->sid;
     p->t0 = f->v->start; p->t1 = f->v->end; p->origin = f->c.dmin;
+    p->epoch = o && isfinite(o->clock_epoch) && o->clock_epoch != 0 ? o->clock_epoch : NAN;
+    p->utc = o && o->utc;
     p->row_h = f->c.row_h; p->scroll = f->v->scroll; p->content_h = f->c.rows * f->c.row_h;
     p->empty = !f->has_data;
     cui__tween(ui, &f->st->focus, f->bi.focus_visible ? 1.0f : 0.0f, CUI__T_FOCUS);
@@ -760,9 +847,7 @@ cui_flame_result cui_flame_graph_ex(cui_ctx *ui, const char *id_str, const cui_f
     cui_flame_opts d;
     memset(&d, 0, sizeof d);
     if (!o) o = &d;
-    cui_flame_result res;
-    res.selection_changed = res.view_changed = false;
-    res.hovered = res.zoomed = -1;
+    cui_flame_result res = { false, false, -1, -1, false, 0 };
     cui__flf f;
     memset(&f, 0, sizeof f);
     f.ui = ui; f.o = o; f.res = &res;
@@ -808,7 +893,10 @@ cui_flame_result cui_flame_graph_ex(cui_ctx *ui, const char *id_str, const cui_f
 
     /* hover */
     f.hov = -1;
-    if (f.has_data && f.has_rect && f.bi.hovered && st->mode != FL_PAN && cui__rect_contains(f.R, f.mx, f.my)) f.hov = cui__fl_hit(&f.c, v, f.mx, f.my);
+    if (f.has_data && f.has_rect && f.bi.hovered && st->mode != FL_PAN && cui__rect_contains(f.R, f.mx, f.my)) {
+        f.hov = cui__fl_hit(&f.c, v, f.mx, f.my);
+        res.has_hover_time = cui__fl_hover_time(f.mx, f.c.plot_x, f.c.plot_w, v->start, v->end, &res.hover_time);
+    }
     res.hovered = f.hov;
     res.selection_changed = *sel != sel_before;
     res.view_changed = v->start != b0 || v->end != b1 || v->scroll != bs;
@@ -918,7 +1006,7 @@ static void cui__paint_wf_head(cui_ctx *ui, cui_node *n, void *data) {
     cui__wf_scale *b = data;
     cui_rect r = n->rect;
     float px0 = r.x + CUI__WF_PADX, pw = CUI_MAX(1.0f, r.w - 2 * CUI__WF_PADX);
-    b->step = cui__fl_ruler(ui, r, px0, pw, 0, b->end, 0, 0);
+    b->step = cui__fl_ruler(ui, r, px0, pw, 0, b->end, 0, NAN, false, 0);
     cui__wf_lines(ui, b, (cui_rect){ r.x, r.y + r.h - 6, r.w, 6 }, px0, (float)(pw / b->end));
 }
 
@@ -1171,6 +1259,16 @@ cui_waterfall_result cui_waterfall_ex(cui_ctx *ui, const char *id_str, const cui
 #define CUI__TR_NARROW 560.0f
 #define CUI__TR_MARKS  18.0f     /* the markers' strip under the ruler */
 
+/* lane-name gutter width for a panel of width `panel_w`; 0 uses the responsive default */
+static float cui__tr_gutter_for(float panel_w, float req) {
+    if (isfinite(req) && req > 0) {
+        if (!(panel_w > 0)) return CUI_MAX(48.0f, req);
+        float max_g = panel_w < 160.0f ? panel_w * 0.5f : panel_w - 80.0f;
+        return CUI_CLAMP(req, CUI_MIN(48.0f, max_g), max_g);
+    }
+    return panel_w > 0 && panel_w < CUI__TR_NARROW ? CUI__TR_GUTTER_NARROW : CUI__TR_GUTTER;
+}
+
 enum { TR_IDLE = 0, TR_PRESS, TR_PAN, TR_MEASURE };
 
 typedef struct {
@@ -1291,6 +1389,7 @@ static int cui__tr_track_of(const cui__tr_ctx *c, int row, int *depth) {
 /* the span under a point in the plot, or -1; *track gets the track under the point */
 static int cui__tr_hit(const cui__tr_ctx *c, const cui_trace_view *v, float mx, float my, int *track) {
     *track = -1;
+    if (my < c->body_y - CUI__FL_PADY || my > c->body_y + c->body_h + CUI__FL_PADY) return -1;
     float yy = my - c->body_y + v->scroll;
     if (yy < 0) return -1;
     int row = (int)floorf(yy / c->row_h), d;
@@ -1358,7 +1457,7 @@ typedef struct {
 typedef struct {
     cui__fl_paint fp;            /* bars, view, rows, as the flame graph paints them */
     cui_id wid;
-    float gutter, marks_h;
+    float gutter_req, marks_h;
     cui__tr_lane *lanes; int nl;
     cui__tr_mark *marks; int nm;
     double mark0, mark1;
@@ -1462,7 +1561,9 @@ static void cui__tr_paint_gutter(cui_ctx *ui, const cui__tr_paint *p, cui_rect g
             cui_draw_polygon(ui, tri, 3, cui_alpha(tc, 0.8f));
         }
         x += 12;
-        cui__draw_text_ellipsis(ui, CUI_FONT_MEDIUM, fs, x, y + (rh - 1 - fh) * 0.5f, g.x + g.w - x - 6, tc, l->name, -1, false);
+        float avail = g.x + g.w - x - 6;
+        if (avail > 0)
+            cui__draw_text_ellipsis(ui, CUI_FONT_MEDIUM, fs, x, y + (rh - 1 - fh) * 0.5f, avail, tc, l->name, -1, false);
     }
 }
 
@@ -1470,7 +1571,7 @@ static void cui__paint_trace(cui_ctx *ui, cui_node *n, void *data) {
     cui__tr_paint *p = data;
     cui__fl_paint *fp = &p->fp;
     cui_rect r = n->rect;
-    float G = p->gutter, rad = ui->theme.radius_panel;
+    float G = cui__tr_gutter_for(r.w, p->gutter_req), rad = ui->theme.radius_panel;
     float head = CUI__FL_RULER + p->marks_h;
     cui_rect plot = { r.x + G, r.y + head + 1, CUI_MAX(0.0f, r.w - G - 1), CUI_MAX(0.0f, r.h - head - 2) };
     if (p->wid) cui__paint_wheel_hit(ui, p->wid, r);
@@ -1497,7 +1598,7 @@ static void cui__paint_trace(cui_ctx *ui, cui_node *n, void *data) {
     cui__tr_paint_gutter(ui, p, (cui_rect){ r.x, plot.y, G - 1, plot.h }, body_y);
     cui_pop_clip(ui);
     cui_push_clip(ui, (cui_rect){ plot.x, r.y, plot.w, r.h });
-    if (k > 0) cui__fl_ruler(ui, (cui_rect){ plot.x, r.y, plot.w, CUI__FL_RULER }, px0, pw, fp->t0, fp->t1, fp->origin, r.h - CUI__FL_RULER - 2);
+    if (k > 0) cui__fl_ruler(ui, (cui_rect){ plot.x, r.y, plot.w, CUI__FL_RULER }, px0, pw, fp->t0, fp->t1, fp->origin, fp->epoch, fp->utc, r.h - CUI__FL_RULER - 2);
     cui_push_clip(ui, plot);
     for (int i = 0; i < fp->n; i++) cui__fl_bar(ui, fp, &fp->items[i], px0, k, body_y, plot, false);
     if (fp->has_sel) cui__fl_bar(ui, fp, &fp->sel, px0, k, body_y, plot, true);
@@ -1860,11 +1961,13 @@ static void cui__trf_build(cui__trf *f, int *node, cui__tr_paint **out) {
     memset(p, 0, sizeof *p);
     cui__fl_paint *fp = &p->fp;
     fp->t0 = v->start; fp->t1 = v->end; fp->origin = c->dmin;
+    fp->epoch = isfinite(o->clock_epoch) && o->clock_epoch != 0 ? o->clock_epoch : NAN;
+    fp->utc = o->utc;
     fp->row_h = c->row_h; fp->scroll = v->scroll; fp->content_h = c->rows * c->row_h;
     fp->empty = c->n == 0;
     cui__tween(ui, &f->st->fl.focus, f->bi.focus_visible ? 1.0f : 0.0f, CUI__T_FOCUS);
     fp->focus = f->st->fl.focus;
-    p->wid = cui_is_disabled(ui) ? 0 : f->wid; p->gutter = c->gutter; p->marks_h = head - CUI__FL_RULER;
+    p->wid = cui_is_disabled(ui) ? 0 : f->wid; p->gutter_req = o->gutter_width; p->marks_h = head - CUI__FL_RULER;
     p->st = f->st;
     p->mark0 = v->mark_start; p->mark1 = v->mark_end;
     p->hover_lane = f->bi.hovered && f->mx < f->R.x + c->gutter ? f->hov_track : -1;
@@ -1931,7 +2034,7 @@ cui_trace_result cui_trace_view_ex(cui_ctx *ui, const char *id_str, cui_trace_tr
     cui_trace_opts d;
     memset(&d, 0, sizeof d);
     if (!o) o = &d;
-    cui_trace_result res = { false, false, -1, -1 };
+    cui_trace_result res = { false, false, -1, -1, -1, false, 0 };
     cui__trf f;
     memset(&f, 0, sizeof f);
     f.ui = ui; f.o = o; f.res = &res;
@@ -1953,7 +2056,7 @@ cui_trace_result cui_trace_view_ex(cui_ctx *ui, const char *id_str, cui_trace_tr
     cui__tr_layout(ui, c, o);
     f.has_rect = cui__has_prev_rect(ui, f.id);
     f.R = cui__prev_rect(ui, f.id);
-    c->gutter = f.has_rect && f.R.w < CUI__TR_NARROW ? CUI__TR_GUTTER_NARROW : CUI__TR_GUTTER;
+    c->gutter = cui__tr_gutter_for(f.has_rect ? f.R.w : 0.0f, o->gutter_width);
     float head = CUI__FL_RULER + (o->marker_count > 0 ? CUI__TR_MARKS : 0);
     c->plot_x = f.R.x + c->gutter + CUI__FL_PADX;
     c->plot_w = f.has_rect ? CUI_MAX(1.0f, f.R.w - c->gutter - 1 - 2 * CUI__FL_PADX) : 600;
@@ -1975,10 +2078,14 @@ cui_trace_result cui_trace_view_ex(cui_ctx *ui, const char *id_str, cui_trace_tr
     }
     if (*sel >= c->n) *sel = -1;
     f.hov = -1; f.hov_track = -1;
-    if (f.has_rect && f.bi.hovered && st->mode != TR_PAN && cui__rect_contains(f.R, f.mx, f.my))
+    if (f.has_rect && f.bi.hovered && st->mode != TR_PAN && cui__rect_contains(f.R, f.mx, f.my)) {
         f.hov = cui__tr_hit(c, v, f.mx, f.my, &f.hov_track);
+        if (c->n > 0 && f.mx >= f.R.x + c->gutter)
+            res.has_hover_time = cui__fl_hover_time(f.mx, c->plot_x, c->plot_w, v->start, v->end, &res.hover_time);
+    }
     if (f.hov >= 0 && c->tracks[c->s[f.hov].track].collapsed && c->s[f.hov].depth > 0) f.hov = -1;
     res.hovered = f.hov;
+    res.hovered_track = f.hov_track;
     res.selection_changed = *sel != sel_before;
     res.view_changed = v->start != b0 || v->end != b1 || v->scroll != bs ||
                        v->mark_start != mark0 || v->mark_end != mark1;

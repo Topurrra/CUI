@@ -307,6 +307,55 @@ void cui_font_add_fallback(cui_ctx *ui, cui_font font, cui_font fallback) {
     fd->fallbacks[fd->fallback_count++] = fb;
 }
 
+/* The built-in fonts have Latin glyphs only, so CJK text needs a face the system
+ * already has. Reading one costs a few milliseconds at startup and the face's
+ * memory (17 to 20 MB for the faces below), which an app that never draws CJK
+ * should not pay, so this runs only when the app asks for it: through
+ * cui_ctx_desc.load_system_cjk, or by calling this. */
+cui_font cui_font_add_system_fallback(cui_ctx *ui) {
+    cui_font cjk = -1;
+    if (ui->font_count == 0) return -1;   /* no fonts of the roles to fall back from */
+#if defined(_WIN32)
+    /* Windows can be installed anywhere, so the directory comes from %WINDIR%;
+     * C:/Windows is only the fallback for a process that has no environment. */
+    const char *dir = getenv("WINDIR");
+    static const char *const files[] = { "msyh.ttc", "msyh.ttf", "simhei.ttf", "simsun.ttc" };
+    char path[512];
+    if (!dir || !*dir) dir = "C:/Windows";
+    for (int i = 0; i < (int)(sizeof files / sizeof files[0]) && cjk < 0; i++) {
+        snprintf(path, sizeof path, "%s/Fonts/%s", dir, files[i]);
+        cjk = cui_font_load_file(ui, path);
+    }
+#elif defined(__APPLE__)
+    static const char *const paths[] = {
+        "/System/Library/Fonts/PingFang.ttc",
+        "/System/Library/Fonts/STHeiti Light.ttc",
+        "/Library/Fonts/Arial Unicode.ttf",
+    };
+    for (int i = 0; i < (int)(sizeof paths / sizeof paths[0]) && cjk < 0; i++)
+        cjk = cui_font_load_file(ui, paths[i]);
+#elif defined(__wasm__) || defined(__EMSCRIPTEN__) || defined(CUI_NO_FILESYSTEM)
+    /* no system font files to read here, as for the emoji font */
+#else
+    static const char *const paths[] = {
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",   /* Debian, Ubuntu, Fedora */
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",        /* Arch */
+        "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",           /* Debian fonts-wqy-microhei */
+        "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",             /* Debian fonts-wqy-zenhei */
+        "/usr/share/fonts/truetype/arphic/uming.ttc",
+    };
+    for (int i = 0; i < (int)(sizeof paths / sizeof paths[0]) && cjk < 0; i++)
+        cjk = cui_font_load_file(ui, paths[i]);
+#endif
+    if (cjk < 0) return -1;
+    static const cui_font roles[] = { CUI_FONT_BODY, CUI_FONT_MEDIUM, CUI_FONT_DISPLAY, CUI_FONT_MONO };
+    for (int i = 0; i < (int)(sizeof roles / sizeof roles[0]); i++)
+        cui_font_add_fallback(ui, roles[i], cjk);
+    return cjk;
+}
+
 void cui__fonts_init(cui_ctx *ui, bool defaults) {
     for (int i = 0; i < 4096; i++) ui->glyph_buckets[i] = -1;
     ui->atlas_w = ui->atlas_h = CUI_ATLAS_MIN;
@@ -626,6 +675,8 @@ static bool cui__iter_next(cui__glyph_iter *it) {
 #ifdef CUI_TEXT_SHAPING
 bool cui__text_has_rtl(const char *text, int len) {
     for (int p = 0; p < len;) {
+        unsigned char c = (unsigned char)text[p];
+        if (c < 0x80u) { p++; continue; }
         uint32_t cp;
         p += cui__utf8_decode(text + p, len - p, &cp);
         /* ZWJ alone (no Arabic or Hebrew) joins emoji, which need no shaping */

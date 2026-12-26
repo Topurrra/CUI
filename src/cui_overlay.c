@@ -541,7 +541,8 @@ bool cui_select_ex(cui_ctx *ui, const char *id_str, const char *const *items, in
             io.placeholder = "Search";
             io.size = CUI_SIZE_SM;
             io.autofocus = p->open;
-            if (p->open && p->opened_frame == ui->frame - 1) ui->focus = sid;
+            /* as in the multi-select: a focus change made while the list opened wins */
+            if (p->open && p->opened_frame == ui->frame - 1 && ui->focus == id && !ui->focus_next_request) ui->focus = sid;
             int box = cui__node_new(ui, 0);
             ui->nodes[box].pad[0] = 2; ui->nodes[box].pad[2] = 4;
             cui__open(ui, box);
@@ -808,8 +809,7 @@ static void cui__dialog_grip(cui_ctx *ui, cui__modal_state *st, cui_id id, cui_i
     bool settled = st->t.x > 0.99f && pr.w > 0;
     int zone = 0;
     if ((grip & CUI__GRIP_RESIZE) && settled && (ui->active == 0 || ui->active == edge)) {
-        cui_rect r = { pr.x + st->dx, pr.y + st->dy, pr.w, pr.h };
-        zone = cui__dialog_edges(r, ui->mx, ui->my);
+        zone = cui__dialog_edges(pr, ui->mx, ui->my);
         /* a control on the border (the close button) wins */
         if (zone && ui->hot && ui->hot != scrim && ui->hot != head) zone = 0;
     }
@@ -950,8 +950,10 @@ static bool cui__modal_begin(cui_ctx *ui, cui_id id, const char *title, bool *op
         if (st->h > 0) { pn->h = CUI_PX(st->h); pn->flags |= CUI_NF_CLIP; }
         pn->opacity = t;
         pn->scale = CUI__ENTER_SCALE + (1.0f - CUI__ENTER_SCALE) * t;
-        pn->tx = st->dx;
-        pn->ty = (1 - t) * 10 + st->dy;
+        /* a moved dialog is laid out where it is drawn, so what is in it reads
+           the pointer against its own rectangle */
+        pn->move_x = st->dx; pn->move_y = st->dy;
+        pn->ty = (1 - t) * 10;
     } else {
         bool horiz = side == CUI_SIDE_LEFT || side == CUI_SIDE_RIGHT;
         if (horiz) { pn->w = CUI_PX(CUI_MIN(width, ui->vw - 16)); pn->h = CUI_PX(ui->vh - 16); }
@@ -1601,7 +1603,7 @@ bool cui_date_picker_ex(cui_ctx *ui, const char *id_str, cui_date *value, const 
     cui__open(ui, i);
     cui__icon_node(ui, CUI_ICON_CALENDAR, 16, CUI_C(ui, TEXT_MUTED));
     bool has = value && value->year > 0;
-    const char *txt = has ? cui__frame_printf(ui, "%s %d, %d", cui__month_short(ui, value->month - 1), value->day, value->year)
+    const char *txt = has ? cui__date_mdy(ui, value->month - 1, value->day, value->year)
                           : (o->placeholder ? o->placeholder : "Pick a date");
     int t = cui__text_node(ui, txt, -1, CUI_FONT_BODY, cui__fs(ui, ui->theme.text_body), has ? CUI_C(ui, FOREGROUND) : CUI_C(ui, TEXT_MUTED), false);
     ui->nodes[t].line_height = 1.3f;

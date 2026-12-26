@@ -141,6 +141,17 @@ SCENE(tabs) {
         cui_tabs(ui, "pill", t2, 3, &k, .variant = CUI_TABS_PILL, .icons = ic);
     }
 }
+SCENE(tabs_badges) {
+    static int pr = 0, k = 1;
+    const char *t[] = { "Conversation", "Commits", "Checks", "Files changed" };
+    const char *b[] = { "12", "3", NULL, "8" };
+    cui_column(ui, UPTO(520), .gap = 20) {
+        cui_tabs(ui, "pr", t, 4, &pr, .badges = b);
+        const char *t2[] = { "Open", "Closed", "All" };
+        const char *b2[] = { "24", "1,208", NULL };
+        cui_tabs(ui, "issues", t2, 3, &k, .variant = CUI_TABS_PILL, .badges = b2, .size = CUI_SIZE_SM);
+    }
+}
 SCENE(navigation) {
     cui_column(ui, .gap = 18, .width = CUI_FILL) {
         const char *c[] = { "Home", "Projects", "CUI" };
@@ -4941,6 +4952,24 @@ static void body_link_graph(cui_ctx *ui) {
 }
 static void scene_link_graph(cui_ctx *ui, int f) { if (f < 0) return; frame_wrap(ui, body_link_graph); }
 
+/* edges that carry their own weight, pattern, tone and label */
+SCENE(graph_edges) {
+    static const cui_graph_node nodes[] = {
+        { "web", "frontend", CUI_TONE_VIOLET }, { "api", "gateway", CUI_TONE_INFO }, { "auth", "sessions", CUI_TONE_INFO },
+        { "orders", "service", CUI_TONE_INFO }, { "postgres", "primary", CUI_TONE_TEAL }, { "redis", "cache", CUI_TONE_TEAL },
+        { "billing", "service", CUI_TONE_WARNING },
+    };
+    static const cui_graph_edge edges[] = {
+        { 0, 1, 3.0f, "1.2k/s" }, { 1, 2, 0, "token" }, { 1, 3, 2.0f, "320/s" },
+        { 2, 5, 0, NULL, CUI_GRAPH_EDGE_DOTTED }, { 3, 4, 2.0f, NULL }, { 3, 5, 0, "inferred", CUI_GRAPH_EDGE_DASHED },
+        { 3, 6, 0, "timeouts", CUI_GRAPH_EDGE_SOLID, CUI_TONE_DANGER }, { 6, 4, 0, "retry", CUI_GRAPH_EDGE_DASHED, CUI_TONE_WARNING },
+    };
+    static int selected = -1;
+    cui_column(ui, .gap = 10, .width = CUI_FILL, .max_width = 1000) {
+        cui_graph_view(ui, "deps", nodes, 7, edges, 8, .selected = &selected, .height = 260);
+    }
+}
+
 static const cui_net_request wf_reqs[] = {
     { "https://shop.example.com/", "GET", 200, "document", 18400, 0.000, { 0.002, 0.018, 0.024, 0.031, 0.142, 0.012 } },
     { "https://shop.example.com/assets/app.css", "GET", 200, "stylesheet", 42100, 0.232, { 0.004, 0, 0, 0, 0.061, 0.022 } },
@@ -4995,6 +5024,32 @@ static void body_trace(cui_ctx *ui) {
     if (tr_sel < 0) for (int i = 0; i < tr_n; i++) if (!strcmp(tr_spans[i].name, "Update") && tr_spans[i].start > 0.016 && tr_spans[i].start < 0.03) tr_sel = i;
     cui_column(ui, .gap = 10, .width = CUI_FILL, .max_width = 1000) {
         cui_trace_view(ui, "trace", tr_tracks, 5, tr_spans, tr_n, &tr_view, &tr_sel, .markers = tr_marks, .marker_count = 4, .height = 320);
+    }
+}
+/* a coding agent's working day on the clock (.clock_epoch): Thu Nov 12 2026, 08:20 to 18:00 UTC */
+SCENE(trace_clock) {
+    static cui_trace_track tracks[] = { { "Agent" }, { "Tools" }, { "Network" } };
+    #define TC_H(h, m) ((h) * 3600.0 + (m) * 60.0)
+    static cui_trace_span spans[] = {
+        { "Session", TC_H(8, 30), TC_H(12, 10), 0, 0 }, { "Plan", TC_H(8, 30), TC_H(8, 55), 0, 1 },
+        { "Edit", TC_H(8, 55), TC_H(10, 45), 0, 1 }, { "Review", TC_H(10, 45), TC_H(12, 10), 0, 1 },
+        { "Session", TC_H(13, 5), TC_H(17, 40), 0, 0 }, { "Debug", TC_H(13, 5), TC_H(15, 20), 0, 1 },
+        { "Test", TC_H(15, 20), TC_H(16, 35), 0, 1 }, { "Ship", TC_H(16, 35), TC_H(17, 40), 0, 1 },
+        { "build", TC_H(9, 20), TC_H(9, 48), 1, 0 }, { "tests", TC_H(10, 5), TC_H(10, 50), 1, 0 },
+        { "lint", TC_H(11, 30), TC_H(11, 42), 1, 0 }, { "build", TC_H(13, 40), TC_H(14, 15), 1, 0 },
+        { "tests", TC_H(15, 25), TC_H(16, 30), 1, 0 }, { "release", TC_H(16, 45), TC_H(17, 30), 1, 0 },
+        { "fetch docs", TC_H(8, 35), TC_H(9, 0), 2, 0 }, { "clone", TC_H(9, 5), TC_H(9, 18), 2, 0 },
+        { "API", TC_H(12, 0), TC_H(12, 8), 2, 0 }, { "fetch logs", TC_H(13, 10), TC_H(13, 35), 2, 0 },
+        { "upload", TC_H(17, 15), TC_H(17, 38), 2, 0 },
+    };
+    #undef TC_H
+    static cui_trace_view view = { 8 * 3600.0 + 20 * 60, 18 * 3600.0, 0 };
+    static int selected = -1;
+    static bool sorted;
+    if (!sorted) { cui_trace_sort(spans, (int)(sizeof spans / sizeof spans[0])); sorted = true; }
+    cui_column(ui, .gap = 10, .width = CUI_FILL, .max_width = 1000) {
+        cui_trace_view(ui, "day", tracks, 3, spans, (int)(sizeof spans / sizeof spans[0]), &view, &selected,
+                       .clock_epoch = 1794441600, .utc = true, .height = 150);
     }
 }
 static void scene_dev_kv(cui_ctx *ui, int f) { if (f < 0) return; frame_wrap(ui, body_kv); }
@@ -5403,7 +5458,7 @@ int main(int argc, char **argv) {
         { "toggles", scene_toggles, 680, 150, true }, { "slider", scene_slider, 480, 170, true },
         { "inputs", scene_inputs, 680, 230, true }, { "textarea", scene_textarea, 540, 200, false },
         { "pickers", scene_pickers, 680, 130, false }, { "select", scene_select_open, 320, 330, true },
-        { "calendar", scene_calendar, 340, 360, true }, { "calendar-months", scene_calendar_months, 340, 360, true }, { "tabs", scene_tabs, 580, 160, true },
+        { "calendar", scene_calendar, 340, 360, true }, { "calendar-months", scene_calendar_months, 340, 360, true }, { "tabs", scene_tabs, 580, 160, true }, { "tabs-badges", scene_tabs_badges, 580, 140, true },
         { "navigation", scene_navigation, 620, 200, false }, { "sidebar", scene_sidebar, 260, 210, true },
         { "menu", scene_menu, 300, 290, true }, { "dialog", scene_dialog, 620, 340, true },
         { "toast", scene_toast, 420, 220, true }, { "tooltip", scene_tooltip, 260, 150, false },
@@ -5476,7 +5531,7 @@ int main(int argc, char **argv) {
         { "flame-graph", scene_flame, 1000, 300, true },
         { "span-palette", scene_span_palette, 720, 242, true },
         { "regex-tester", scene_dev2_regex, 760, 330, true }, { "test-explorer", scene_dev2_tests, 800, 560, true }, { "stack-trace", scene_dev2_stack, 800, 400, true }, { "request-bar", scene_dev2_request, 800, 270, true }, { "uptime", scene_dev2_uptime, 900, 380, true }, { "time-histogram", scene_dev2_histogram, 940, 250, true }, { "coverage", scene_dev2_coverage, 860, 430, true }, { "blame", scene_dev2_blame, 940, 380, true }, { "feature-flags", scene_dev2_flags, 900, 320, true }, { "api-explorer", scene_dev2_api, 860, 510, true },
-        { "kv-editor", scene_dev_kv, 720, 300, true }, { "problems", scene_dev_problems, 800, 410, true }, { "pipeline", scene_dev_pipeline, 960, 240, true }, { "query-builder", scene_dev_query, 760, 330, true }, { "schedule-picker", scene_dev_schedule, 600, 270, true }, { "keymap", scene_dev_keymap, 960, 420, true }, { "commit-graph", scene_dev_commits, 960, 380, true }, { "graph-view", scene_dev_graph, 1000, 400, true }, { "waterfall", scene_dev_waterfall, 1000, 420, true }, { "trace-view", scene_dev_trace, 1000, 380, true },
+        { "kv-editor", scene_dev_kv, 720, 300, true }, { "problems", scene_dev_problems, 800, 410, true }, { "pipeline", scene_dev_pipeline, 960, 240, true }, { "query-builder", scene_dev_query, 760, 330, true }, { "schedule-picker", scene_dev_schedule, 600, 270, true }, { "keymap", scene_dev_keymap, 960, 420, true }, { "commit-graph", scene_dev_commits, 960, 380, true }, { "graph-view", scene_dev_graph, 1000, 400, true }, { "graph-edges", scene_graph_edges, 1000, 320, true }, { "waterfall", scene_dev_waterfall, 1000, 420, true }, { "trace-view", scene_dev_trace, 1000, 380, true }, { "trace-clock", scene_trace_clock, 1000, 210, true },
         { "heatmap", scene_heatmap, 900, 330, true }, { "calendar-heatmap", scene_calendar_heatmap, 880, 220, true },
         { "treemap-radar", scene_treemap_radar, 1000, 370, true }, { "funnel-split", scene_funnel_split, 1000, 330, true },
         { "month-calendar", scene_month_calendar, 880, 720, true }, { "file-browser", scene_file_browser, 900, 460, true }, { "image-viewer", scene_image_viewer, 900, 380, true }, { "tour", scene_tour, 820, 420, true }, { "gauges", scene_gauges, 760, 250, true }, { "candlestick", scene_candlestick, 860, 400, true }, { "sankey", scene_sankey, 900, 360, true }, { "bar-list-rings", scene_bar_list_rings, 860, 260, true },

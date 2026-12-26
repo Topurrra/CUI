@@ -469,6 +469,11 @@ void cui__plat_show(cui_app *app) { (void)app; }
 void cui__plat_set_title(cui_app *app, const char *title) { (void)app; (void)title; }
 void cui__plat_set_size(cui_app *app, int w, int h) { (void)app; (void)w; (void)h; }
 void *cui__plat_native(cui_app *app) { return (void *)cui__a(app)->act->window; }
+void *cui__plat_native_display(cui_app *app) { (void)app; return NULL; }
+bool cui__plat_window_op(cui_app *app, int op) { (void)app; (void)op; return false; }   /* system title bar only */
+bool cui__plat_gl_begin_async(cui_app *app) { (void)app; return false; }
+bool cui__plat_gl_end_async(cui_app *app, bool wait, bool vsync, cui_gl_renderer **out) { (void)app; (void)wait; (void)vsync; *out = NULL; return true; }
+bool cui__plat_position(cui_app *app, int *x, int *y) { (void)app; (void)x; (void)y; return false; }
 
 void cui__plat_shutdown(cui_app *app) {
     cui__android *a = cui__a(app);
@@ -488,6 +493,8 @@ double cui__plat_refresh_hz(cui_app *app) {
 void cui__plat_maximize(cui_app *app) { (void)app; }
 void cui__plat_minimize(cui_app *app) { (void)app; }
 void cui__plat_restore(cui_app *app) { (void)app; }
+void cui__plat_set_fullscreen(cui_app *app, bool on) { (void)app; (void)on; }
+bool cui__plat_is_fullscreen(cui_app *app) { (void)app; return false; }
 void cui__plat_set_position(cui_app *app, int x, int y) { (void)app; (void)x; (void)y; }
 
 cui_window_state cui__plat_window_state(cui_app *app) {
@@ -517,6 +524,8 @@ void cui__plat_metrics(cui_app *app, float *w, float *h, float *scale, int *fb_w
     *w = (float)a->width / a->scale;
     *h = (float)a->height / a->scale;
 }
+
+void cui__plat_wake(cui_app *app) { ALooper_wake(cui__a(app)->act->looper); }
 
 void cui__plat_wait(cui_app *app, double timeout) {
     cui__android *a = cui__a(app);

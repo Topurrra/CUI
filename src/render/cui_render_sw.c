@@ -2361,6 +2361,18 @@ static int cui__sw_classify(cui_sw_renderer *r, const cui_draw_data *dd, int tw,
             for (int i = 0; i < nt; i++) { what[i] = (r->tiles[i] != r->prev[i] || r->force[i]) ? 2 : 0; any |= what[i] != 0; }
             /* a scroll: a changed tile that holds what the last frame drew some distance away is moved */
             int cand[3], ncand = any && r->npprims ? cui__sw_vote(r, height, cand) : 0;
+            /* Repeated rows need not have unique primitives to vote with. A layout hint is
+             * another candidate, subject to the same per-tile checks as a measured move. */
+            if (any && r->npprims && dd->scroll_blits) {
+                int count = CUI_MIN(dd->scroll_blit_count, CUI__MAX_SCROLL_BLITS);
+                for (int i = 0; i < count && ncand < 3; i++) {
+                    int dy = dd->scroll_blits[i].dy_px;
+                    if (!dy || dy <= -height || dy >= height) continue;
+                    int j = 0;
+                    while (j < ncand && cand[j] != -dy) j++;
+                    if (j == ncand) cand[ncand++] = -dy;
+                }
+            }
             for (int c = 0; c < ncand; c++) {
                 cui__sw_grid(r->pprims, r->npprims, seed, r->moved, NULL, NULL, NULL, tw, th, width, height, -cand[c]);
                 int moves = 0;

@@ -166,6 +166,7 @@ static cui_app *cui__app_create(const cui_app_desc *desc, cui_window_backdrop ba
     cd.theme = mode;
     cd.accent = d->accent;
     cd.dark_style = d->dark_style;
+    cd.load_system_cjk = d->load_system_cjk;
     app->ui = cui_create(&cd);
     if (!app->ui) { cui__app_drop_gl_start(app); if (app->gl_counted) cui__gl_apps--; free(app); return NULL; }
     if (!cui__plat_init(app)) {
@@ -289,9 +290,41 @@ void cui_app_destroy(cui_app *app) {
 static cui_app *cui__app_or_current(cui_app *app) { return app ? app : cui__current_app; }
 
 cui_ctx *cui_app_ui(cui_app *app) { app = cui__app_or_current(app); return app ? app->ui : NULL; }
+/* A worker cannot safely read cui__current_app, even to resolve NULL. */
+void cui_app_wake(cui_app *app) { if (app && cui__app_wake_claim(app)) cui__plat_wake(app); }
 void cui_app_quit(cui_app *app) { app = cui__app_or_current(app); if (app) app->running = false; }
+
+/** Turns close interception on or off; off drops a pending request. */
+void cui_app_set_intercept_close(cui_app *app, bool intercept) {
+    app = cui__app_or_current(app);
+    if (!app) return;
+    app->intercept_close = intercept;
+    if (!intercept) app->close_requested = false;
+}
+
+/** Returns and clears the close request that interception kept. */
+bool cui_app_close_requested(cui_app *app) {
+    app = cui__app_or_current(app);
+    if (!app) return false;
+    bool requested = app->close_requested;
+    app->close_requested = false;
+    return requested;
+}
+
+/** The one place a backend's close request goes: it ends the loop, or with interception
+ * sets the flag and draws a frame so the app sees it. */
+void cui__app_request_close(cui_app *app) {
+    if (!app->intercept_close) { app->running = false; return; }
+    app->close_requested = true;
+    cui_request_redraw(app->ui);
+}
 bool cui_app_is_software(cui_app *app) { app = cui__app_or_current(app); return app && app->software; }
+void cui_app_set_sw_threads(cui_app *app, int threads) {
+    app = cui__app_or_current(app);
+    if (app && app->sw) cui_sw_set_threads(app->sw, threads);
+}
 void *cui_app_native_window(cui_app *app) { app = cui__app_or_current(app); return app ? cui__plat_native(app) : NULL; }
+void *cui_app_native_display(cui_app *app) { app = cui__app_or_current(app); return app ? cui__plat_native_display(app) : NULL; }
 const char *cui_app_backend(cui_app *app) { (void)app; return cui__plat_name(); }
 bool cui_app_has_custom_titlebar(cui_app *app) { app = cui__app_or_current(app); return app && cui__plat_window_op(app, 4); }
 void cui_app_drag_window(cui_app *app) { app = cui__app_or_current(app); if (app) cui__plat_window_op(app, 2); }
@@ -352,7 +385,12 @@ uint8_t cui_app_backdrop_opacity(cui_app *app) {
     return app ? app->backdrop.opacity : 0;
 }
 
-void cui_app_set_size(cui_app *app, int w, int h) { app = cui__app_or_current(app); if (app) cui__plat_set_size(app, w, h); }
+/* A fullscreen window has its display's size and place, so resizing, moving and maximizing it do
+ * nothing, on every backend alike. */
+void cui_app_set_size(cui_app *app, int w, int h) {
+    app = cui__app_or_current(app);
+    if (app && !cui__plat_is_fullscreen(app)) cui__plat_set_size(app, w, h);
+}
 bool cui_app_position(cui_app *app, int *x, int *y) {
     int px = 0, py = 0;
     app = cui__app_or_current(app);
@@ -430,13 +468,25 @@ void cui__app_render(cui_app *app) {
         cui__plat_gl_swap(app);
         app->force_present = false;
     } else {
-        if (w != app->sw_w || h != app->sw_h) {
-            free(app->sw_pixels);
-            app->sw_pixels = malloc((size_t)w * (size_t)h * 4);
-            app->sw_w = w; app->sw_h = h;
+        int sw_stride = w * 4;
+        void *target = app->sw_surface ? app->sw_surface(app, w, h, &sw_stride) : NULL;
+        if (target) {
+            if (app->sw_pixels) {
+                free(app->sw_pixels);
+                app->sw_pixels = NULL;
+                app->sw_w = app->sw_h = 0;
+            }
+        } else {
+            if (w != app->sw_w || h != app->sw_h) {
+                free(app->sw_pixels);
+                app->sw_pixels = malloc((size_t)w * (size_t)h * 4);
+                app->sw_w = w; app->sw_h = h;
+            }
+            if (!app->sw_pixels) return;
+            target = app->sw_pixels;
+            sw_stride = w * 4;
         }
-        if (!app->sw_pixels) return;
-        cui_sw_render(app->sw, dd, app->sw_pixels, w, h, w * 4, CUI_SW_BGRA);
+        cui_sw_render(app->sw, dd, target, w, h, sw_stride, CUI_SW_BGRA);
         CUI__PROBE(CUI_PROBE_PRESENT);
         int dx, dy, dw, dh;
         bool changed = cui_sw_last_damage(app->sw, &dx, &dy, &dw, &dh);
@@ -450,8 +500,8 @@ void cui__app_render(cui_app *app) {
         bool full = app->force_present || !app->presented_once;
         app->force_present = false;   /* the presenter can request a retry on the next redraw */
         app->force_part = false;
-        if (full || (changed && !cui__plat_present_part(app, app->sw_pixels, w, h, w * 4, dx, dy, dw, dh))) {
-            cui__plat_present(app, app->sw_pixels, w, h, w * 4);
+        if (full || (changed && !cui__plat_present_part(app, target, w, h, sw_stride, dx, dy, dw, dh))) {
+            cui__plat_present(app, target, w, h, sw_stride);
             app->presents_full++;
         } else if (changed) {
             app->presents_part++;
@@ -462,7 +512,9 @@ void cui__app_render(cui_app *app) {
     CUI__PROBE(CUI_PROBE_DONE);
 }
 
+/* A live resize can draw inside the wait, before the loop can read the worker's result. */
 static void cui__app_begin(cui_app *app) {
+    if (!app->in_live_resize) cui__app_wake_reset(app);
     float w, h, s;
     int fw, fh;
     cui__plat_metrics(app, &w, &h, &s, &fw, &fh);
@@ -560,6 +612,7 @@ void cui_app_unpace_answers(cui_app *app, double ms) {
 }
 
 bool cui_app_frame(cui_app *app) {
+    if (app->in_live_resize) return app->running;
     cui__app_finish(app);
     if (!app->running) return false;
     double until, timeout = cui__app_plan(app, &until);
@@ -655,6 +708,13 @@ void cui_app_wait(cui_app *const *apps, int n) {
         if (apps[i] && !apps[i]->wake_tracked) apps[i]->woken = true;   /* the backend cannot tell which window it was */
 }
 
+/** Sets the function that draws while a backend's resize loop holds cui_app_frame. */
+void cui_app_set_live_frame(cui_app *app, void (*frame)(cui_ctx *ui, void *user), void *user) {
+    if (!app) return;
+    app->frame_cb = frame;
+    app->frame_user = frame ? user : NULL;
+}
+
 void cui__app_live_frame(cui_app *app) {
     /* called by backends while the OS runs a modal resize loop */
     if (!app->frame_cb || app->in_live_resize) {
@@ -672,10 +732,10 @@ void cui__app_live_frame(cui_app *app) {
     app->in_live_resize = false;
 }
 
+/** Use the same callback for ordinary and live frames, then destroy the app on exit. */
 static int cui__app_run(cui_app *app, void (*frame)(cui_ctx *ui, void *user), void *user) {
     if (!app) return 1;
-    app->frame_cb = frame;
-    app->frame_user = user;
+    cui_app_set_live_frame(app, frame, user);
     while (cui_app_frame(app)) {
         if (frame) frame(app->ui, user);
     }
@@ -763,34 +823,55 @@ void cui_app_maximize(cui_app *app) {
     app = cui__app_or_current(app);
     /* a fixed-size window has no maximized state: on Win32 its borders are gone, and other
      * backends would still grow it */
-    if (app && !app->desc.fixed_size) cui__plat_maximize(app);
+    if (app && !app->desc.fixed_size && !cui__plat_is_fullscreen(app)) cui__plat_maximize(app);
 }
 
 void cui_app_minimize(cui_app *app) { app = cui__app_or_current(app); if (app) cui__plat_minimize(app); }
-void cui_app_restore(cui_app *app) { app = cui__app_or_current(app); if (app) cui__plat_restore(app); }
-void cui_app_set_position(cui_app *app, int x, int y) { app = cui__app_or_current(app); if (app) cui__plat_set_position(app, x, y); }
+
+void cui_app_fullscreen(cui_app *app) {
+    app = cui__app_or_current(app);
+    if (!app) return;
+    if (cui__plat_window_state(app) == CUI_WINDOW_MINIMIZED) cui__plat_restore(app);   /* as cui_app_maximize brings it back */
+    if (!cui__plat_is_fullscreen(app)) cui__plat_set_fullscreen(app, true);
+}
+
+void cui_app_restore(cui_app *app) {
+    app = cui__app_or_current(app);
+    if (!app) return;
+    if (cui_app_window_state(app) == CUI_WINDOW_FULLSCREEN) cui__plat_set_fullscreen(app, false);
+    else cui__plat_restore(app);   /* a minimized fullscreen window comes back fullscreen */
+}
+
+void cui_app_set_position(cui_app *app, int x, int y) {
+    app = cui__app_or_current(app);
+    if (app && !cui__plat_is_fullscreen(app)) cui__plat_set_position(app, x, y);
+}
 
 bool cui__app_window_frame(void *user, cui_window_frame *frame) {
     cui_app *app = user;
     if (!app->title_bar) return false;
-    frame->maximized = cui__plat_window_state(app) == CUI_WINDOW_MAXIMIZED;
+    cui_window_state state = cui_app_window_state(app);
+    frame->maximized = state == CUI_WINDOW_MAXIMIZED || state == CUI_WINDOW_FULLSCREEN;   /* the button restores from both */
     frame->resizable = !app->desc.fixed_size;
     return true;
 }
 
+/** Route title bar buttons through the same window operations as native controls. */
 void cui__app_window_button(void *user, cui_window_button button) {
     cui_app *app = user;
     switch (button) {
     case CUI_WINDOW_BUTTON_MINIMIZE: cui_app_minimize(app); break;
     case CUI_WINDOW_BUTTON_MAXIMIZE: cui_app_maximize(app); break;
     case CUI_WINDOW_BUTTON_RESTORE: cui_app_restore(app); break;
-    case CUI_WINDOW_BUTTON_CLOSE: cui_app_quit(app); break;   /* as the system's close button */
+    case CUI_WINDOW_BUTTON_CLOSE: cui__app_request_close(app); break;   /* as the system's close button */
     }
 }
 
 cui_window_state cui_app_window_state(cui_app *app) {
     app = cui__app_or_current(app);
-    return app ? cui__plat_window_state(app) : CUI_WINDOW_NORMAL;
+    if (!app) return CUI_WINDOW_NORMAL;
+    cui_window_state state = cui__plat_window_state(app);
+    return state != CUI_WINDOW_MINIMIZED && cui__plat_is_fullscreen(app) ? CUI_WINDOW_FULLSCREEN : state;
 }
 
 bool cui_app_placement(cui_app *app, cui_window_placement *out) {
@@ -830,7 +911,7 @@ bool cui_app_set_fullscreen(cui_app *app, bool on) {
     app = cui__app_or_current(app);
     if (!app) return false;
     bool was = cui__plat_is_fullscreen(app);
-    bool ok = cui__plat_set_fullscreen(app, on);
+    bool ok = cui__plat_request_fullscreen(app, on);
     if (ok && on && !was) app->fs_hint = true;
     return ok;
 }
@@ -863,8 +944,7 @@ bool cui__plat_frame_due(cui_app *app) { (void)app; return true; }
 void cui__plat_request_frame(cui_app *app) { (void)app; }
 long cui__plat_frames_skipped(cui_app *app) { (void)app; return 0; }
 bool cui__plat_schedule(cui_app *app, int64_t ms, void (*tick)(void *), void *user) { (void)app; (void)ms; (void)tick; (void)user; return false; }
-bool cui__plat_set_fullscreen(cui_app *app, bool on) { (void)app; (void)on; return false; }
-bool cui__plat_is_fullscreen(cui_app *app) { (void)app; return false; }
+bool cui__plat_request_fullscreen(cui_app *app, bool on) { (void)app; (void)on; return false; }
 float cui__plat_fullscreen_strip(cui_app *app) { (void)app; return 0; }
 bool cui__plat_fullscreen_peek(cui_app *app, float chrome_h, bool hold) { (void)app; (void)chrome_h; (void)hold; return false; }
 void cui__plat_fullscreen_end_peek(cui_app *app) { (void)app; }

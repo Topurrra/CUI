@@ -4,6 +4,9 @@
  * Interactions find their targets by moving the pointer over the component
  * until it reports what is under it, so the tests do not depend on pixel
  * positions. */
+#if !defined(_WIN32) && !defined(__APPLE__) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include <cui/cui.h>
 #include <cui/cui_render.h>
 
@@ -669,6 +672,196 @@ static void test_graph(void) {
     cui_destroy(ui);
 }
 
+static void test_graph_edge_options(void) {
+    printf("dependency graph: edge weight, style, tone, midpoint label, invalid-edge alignment, stable key\n");
+    static const cui_graph_node nodes[] = { { "app" }, { "mid" }, { "leaf" } };
+    cui_graph_edge def_edges[] = { { 0, 1 }, { 1, 2 }, { 0, 2 } };
+    gv_ctx c;
+    memset(&c, 0, sizeof c);
+    c.nodes = nodes; c.n = 3; c.edges = def_edges; c.e = 3; c.sel = -1; c.activated = -1;
+    cui_ctx *ui = new_ctx(700, 400);
+    run(ui, build_gv, &c, 4);
+    enum { W = 700, H = 400, STRIDE = W * 4 };
+    unsigned char *px_def = malloc((size_t)H * STRIDE);
+    unsigned char *px_a = malloc((size_t)H * STRIDE);
+    unsigned char *px_b = malloc((size_t)H * STRIDE);
+    cui_sw_render(g_sw, cui_get_draw_data(ui), px_def, W, H, STRIDE, CUI_SW_RGBA);
+
+    /* Invalid / non-positive / non-finite weights and empty label match zero-default pixels */
+    cui_graph_edge bad_w[] = {
+        { 0, 1, -5.0f, "", (cui_graph_edge_style)99, CUI_TONE_NEUTRAL },
+        { 1, 2, (float)NAN, NULL, CUI_GRAPH_EDGE_SOLID, CUI_TONE_NEUTRAL },
+        { 0, 2, (float)INFINITY, "", CUI_GRAPH_EDGE_SOLID, CUI_TONE_NEUTRAL },
+    };
+    c.edges = bad_w; c.e = 3;
+    run(ui, build_gv, &c, 2);
+    cui_sw_render(g_sw, cui_get_draw_data(ui), px_a, W, H, STRIDE, CUI_SW_RGBA);
+    CHECK(memcmp(px_def, px_a, (size_t)H * STRIDE) == 0);
+
+    /* Weight 3.0 differs from default and from 0.5; lower 0.05 clamps to 0.5, upper 100 clamps to 4.0 */
+    cui_graph_edge thin_e[] = { { 0, 1, 0.5f, NULL, CUI_GRAPH_EDGE_SOLID, CUI_TONE_NEUTRAL }, { 1, 2 }, { 0, 2 } };
+    cui_graph_edge tiny_e[] = { { 0, 1, 0.05f, NULL, CUI_GRAPH_EDGE_SOLID, CUI_TONE_NEUTRAL }, { 1, 2 }, { 0, 2 } };
+    cui_graph_edge thick_e[] = { { 0, 1, 3.0f, NULL, CUI_GRAPH_EDGE_SOLID, CUI_TONE_NEUTRAL }, { 1, 2 }, { 0, 2 } };
+    cui_graph_edge clamp_a[] = { { 0, 1, 4.0f, NULL, CUI_GRAPH_EDGE_SOLID, CUI_TONE_NEUTRAL }, { 1, 2 }, { 0, 2 } };
+    cui_graph_edge clamp_b[] = { { 0, 1, 100.0f, NULL, CUI_GRAPH_EDGE_SOLID, CUI_TONE_NEUTRAL }, { 1, 2 }, { 0, 2 } };
+    c.edges = thin_e; run(ui, build_gv, &c, 2);
+    cui_sw_render(g_sw, cui_get_draw_data(ui), px_a, W, H, STRIDE, CUI_SW_RGBA);
+    c.edges = tiny_e; run(ui, build_gv, &c, 2);
+    cui_sw_render(g_sw, cui_get_draw_data(ui), px_b, W, H, STRIDE, CUI_SW_RGBA);
+    CHECK(memcmp(px_a, px_b, (size_t)H * STRIDE) == 0);
+    c.edges = thick_e; run(ui, build_gv, &c, 2);
+    cui_sw_render(g_sw, cui_get_draw_data(ui), px_b, W, H, STRIDE, CUI_SW_RGBA);
+    CHECK(memcmp(px_def, px_a, (size_t)H * STRIDE) != 0);
+    CHECK(memcmp(px_def, px_b, (size_t)H * STRIDE) != 0);
+    CHECK(memcmp(px_a, px_b, (size_t)H * STRIDE) != 0);
+    c.edges = clamp_a; run(ui, build_gv, &c, 2);
+    cui_sw_render(g_sw, cui_get_draw_data(ui), px_a, W, H, STRIDE, CUI_SW_RGBA);
+    c.edges = clamp_b; run(ui, build_gv, &c, 2);
+    cui_sw_render(g_sw, cui_get_draw_data(ui), px_b, W, H, STRIDE, CUI_SW_RGBA);
+    CHECK(memcmp(px_a, px_b, (size_t)H * STRIDE) == 0);
+
+    /* Styles: dashed and dotted differ from solid and from each other */
+    cui_graph_edge dash_e[] = { { 0, 1, 0, NULL, CUI_GRAPH_EDGE_DASHED, CUI_TONE_NEUTRAL }, { 1, 2 }, { 0, 2 } };
+    cui_graph_edge dot_e[] = { { 0, 1, 0, NULL, CUI_GRAPH_EDGE_DOTTED, CUI_TONE_NEUTRAL }, { 1, 2 }, { 0, 2 } };
+    c.edges = dash_e; run(ui, build_gv, &c, 2);
+    cui_sw_render(g_sw, cui_get_draw_data(ui), px_a, W, H, STRIDE, CUI_SW_RGBA);
+    c.edges = dot_e; run(ui, build_gv, &c, 2);
+    cui_sw_render(g_sw, cui_get_draw_data(ui), px_b, W, H, STRIDE, CUI_SW_RGBA);
+    CHECK(memcmp(px_def, px_a, (size_t)H * STRIDE) != 0);
+    CHECK(memcmp(px_def, px_b, (size_t)H * STRIDE) != 0);
+    CHECK(memcmp(px_a, px_b, (size_t)H * STRIDE) != 0);
+
+    /* Long off-screen-prefixed back-edge (~9000+ px at 2.5x zoom) entering viewport still draws visible dots/dashes */
+    {
+        static cui_graph_node chain_n[24];
+        static cui_graph_edge chain_e[24];
+        for (int i = 0; i < 24; i++) chain_n[i] = (cui_graph_node){ "node", NULL, CUI_TONE_NEUTRAL };
+        for (int i = 0; i < 23; i++) chain_e[i] = (cui_graph_edge){ i, i + 1, 1.0f, NULL, CUI_GRAPH_EDGE_SOLID, CUI_TONE_NEUTRAL };
+        chain_e[23] = (cui_graph_edge){ 23, 0, 0.5f, NULL, CUI_GRAPH_EDGE_DOTTED, CUI_TONE_DANGER };
+        cui_ctx *ui_long = new_ctx(700, 400);
+        gv_ctx cl;
+        memset(&cl, 0, sizeof cl);
+        cl.nodes = chain_n; cl.n = 24; cl.edges = chain_e; cl.e = 24; cl.sel = -1; cl.activated = -1;
+        run(ui_long, build_gv, &cl, 4);
+        cui_rect lr = cui_get_rect(ui_long, cui_make_id(ui_long, "deps"));
+        /* Zoom to max (2.5x) anchored on the left (near node 0, end of the 23->0 back-edge) */
+        move(ui_long, build_gv, &cl, lr.x + 20.0f, lr.y + lr.h * 0.5f);
+        for (int z = 0; z < 25; z++) { cui_input_scroll(ui_long, 0, 1); run(ui_long, build_gv, &cl, 1); }
+        cui_sw_render(g_sw, cui_get_draw_data(ui_long), px_a, W, H, STRIDE, CUI_SW_RGBA);
+        chain_e[23].style = CUI_GRAPH_EDGE_DASHED;
+        run(ui_long, build_gv, &cl, 2);
+        cui_sw_render(g_sw, cui_get_draw_data(ui_long), px_b, W, H, STRIDE, CUI_SW_RGBA);
+        CHECK(memcmp(px_a, px_b, (size_t)H * STRIDE) != 0);
+        chain_e[23].style = CUI_GRAPH_EDGE_SOLID;
+        run(ui_long, build_gv, &cl, 2);
+        cui_sw_render(g_sw, cui_get_draw_data(ui_long), px_b, W, H, STRIDE, CUI_SW_RGBA);
+        CHECK(memcmp(px_a, px_b, (size_t)H * STRIDE) != 0);
+        /* Count non-neutral red pixels from the visible dotted back-edge (at least 10 pixels on screen) */
+        int red_px = 0;
+        for (int i = 0; i < W * H; i++)
+            if (px_a[i * 4] > 180 && px_a[i * 4 + 1] < 100 && px_a[i * 4 + 2] < 100) red_px++;
+        CHECK(red_px >= 10);
+        cui_destroy(ui_long);
+    }
+
+    /* Tone isolated from label/selection: neutral vs danger differs in unlit, lit (sel=0), and dimmed (sel=2) states */
+    cui_graph_edge tone_neutral[] = { { 0, 1, 0, "err", CUI_GRAPH_EDGE_SOLID, CUI_TONE_NEUTRAL }, { 1, 2 }, { 0, 2 } };
+    cui_graph_edge tone_danger[]  = { { 0, 1, 0, "err", CUI_GRAPH_EDGE_SOLID, CUI_TONE_DANGER  }, { 1, 2 }, { 0, 2 } };
+    const int sels[3] = { -1, 0, 2 };
+    for (int si = 0; si < 3; si++) {
+        c.sel = sels[si];
+        c.edges = tone_neutral; run(ui, build_gv, &c, 2);
+        cui_sw_render(g_sw, cui_get_draw_data(ui), px_a, W, H, STRIDE, CUI_SW_RGBA);
+        c.edges = tone_danger; run(ui, build_gv, &c, 2);
+        cui_sw_render(g_sw, cui_get_draw_data(ui), px_b, W, H, STRIDE, CUI_SW_RGBA);
+        CHECK(memcmp(px_a, px_b, (size_t)H * STRIDE) != 0);
+    }
+    c.sel = -1; run(ui, build_gv, &c, 1);
+
+    /* Isolated midpoint labels on direct (0->1) and multi-layer waypoint (0->2) solid edges in LTR and top_down */
+    cui_graph_edge lbl_direct[] = { { 0, 1, 0, "calls", CUI_GRAPH_EDGE_SOLID, CUI_TONE_NEUTRAL }, { 1, 2 }, { 0, 2 } };
+    cui_graph_edge lbl_skip[]   = { { 0, 1 }, { 1, 2 }, { 0, 2, 0, "skip", CUI_GRAPH_EDGE_SOLID, CUI_TONE_NEUTRAL } };
+    for (int td_i = 0; td_i < 2; td_i++) {
+        c.td = td_i != 0;
+        c.edges = def_edges; run(ui, build_gv, &c, 3);
+        int v_base = cui_get_draw_data(ui)->vertex_count;
+        cui_sw_render(g_sw, cui_get_draw_data(ui), px_a, W, H, STRIDE, CUI_SW_RGBA);
+        c.edges = lbl_direct; run(ui, build_gv, &c, 2);
+        cui_sw_render(g_sw, cui_get_draw_data(ui), px_b, W, H, STRIDE, CUI_SW_RGBA);
+        CHECK(cui_get_draw_data(ui)->vertex_count >= v_base + 20 && memcmp(px_a, px_b, (size_t)H * STRIDE) != 0);
+        c.edges = lbl_skip; run(ui, build_gv, &c, 2);
+        cui_sw_render(g_sw, cui_get_draw_data(ui), px_b, W, H, STRIDE, CUI_SW_RGBA);
+        CHECK(cui_get_draw_data(ui)->vertex_count >= v_base + 20 && memcmp(px_a, px_b, (size_t)H * STRIDE) != 0);
+    }
+    c.td = false;
+
+    /* Index alignment: invalid and self-loop edges before valid edges do not misalign visual options */
+    cui_graph_edge clean_e[] = { { 0, 1, 2.0f, "ok", CUI_GRAPH_EDGE_DASHED, CUI_TONE_SUCCESS } };
+    cui_graph_edge prefixed_e[] = {
+        { -1, 0, 4.0f, "bad1", CUI_GRAPH_EDGE_DOTTED, CUI_TONE_DANGER },
+        { 1, 1, 4.0f, "loop", CUI_GRAPH_EDGE_DOTTED, CUI_TONE_DANGER },
+        { 99, 2, 4.0f, "bad2", CUI_GRAPH_EDGE_DOTTED, CUI_TONE_DANGER },
+        { 0, 1, 2.0f, "ok", CUI_GRAPH_EDGE_DASHED, CUI_TONE_SUCCESS },
+    };
+    cui_ctx *ui_a = new_ctx(700, 400), *ui_b = new_ctx(700, 400);
+    gv_ctx ca, cb;
+    memset(&ca, 0, sizeof ca); memset(&cb, 0, sizeof cb);
+    ca.nodes = nodes; ca.n = 3; ca.edges = clean_e; ca.e = 1; ca.sel = -1; ca.activated = -1;
+    cb.nodes = nodes; cb.n = 3; cb.edges = prefixed_e; cb.e = 4; cb.sel = -1; cb.activated = -1;
+    run(ui_a, build_gv, &ca, 4);
+    run(ui_b, build_gv, &cb, 4);
+    cui_sw_render(g_sw, cui_get_draw_data(ui_a), px_a, W, H, STRIDE, CUI_SW_RGBA);
+    cui_sw_render(g_sw, cui_get_draw_data(ui_b), px_b, W, H, STRIDE, CUI_SW_RGBA);
+    CHECK(memcmp(px_a, px_b, (size_t)H * STRIDE) == 0);
+    cui_destroy(ui_a); cui_destroy(ui_b);
+
+    /* Visual-only edge changes keep the zoom and pan: the key leaves out weights, styles, tones,
+     * the label text and where it is stored */
+    char lbl_buf[16] = "v1", lbl_same[16] = "v1";
+    cui_graph_edge dyn_e[] = { { 0, 1, 0, lbl_buf, CUI_GRAPH_EDGE_SOLID, CUI_TONE_NEUTRAL }, { 1, 2 }, { 0, 2 } };
+    cui_graph_edge dyn_same[] = { { 0, 1, 0, lbl_same, CUI_GRAPH_EDGE_SOLID, CUI_TONE_NEUTRAL }, { 1, 2 }, { 0, 2 } };
+    c.edges = dyn_e; c.e = 3;
+    run(ui, build_gv, &c, 4);
+    cui_rect r = cui_get_rect(ui, cui_make_id(ui, "deps"));
+    move(ui, build_gv, &c, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    cui_input_scroll(ui, 0, 4);   /* zoom in */
+    run(ui, build_gv, &c, 2);
+    cui_sw_render(g_sw, cui_get_draw_data(ui), px_a, W, H, STRIDE, CUI_SW_RGBA);
+    strcpy(lbl_buf, "v2 longer");
+    dyn_e[0].weight = 3; dyn_e[0].style = CUI_GRAPH_EDGE_DOTTED; dyn_e[0].tone = CUI_TONE_DANGER;
+    run(ui, build_gv, &c, 2);
+    c.edges = dyn_same;   /* the first look again, from another buffer: the zoomed view must still match px_a, not refit */
+    run(ui, build_gv, &c, 2);
+    cui_sw_render(g_sw, cui_get_draw_data(ui), px_b, W, H, STRIDE, CUI_SW_RGBA);
+    CHECK(memcmp(px_a, px_b, (size_t)H * STRIDE) == 0);
+
+    /* The first label lays the graph out again with the layers further apart, so a label leaves
+     * its edge in sight: at zoom 1 the leftmost and rightmost nodes are two label gaps further apart */
+    {
+        cui_ctx *uw = new_ctx(900, 400);
+        gv_ctx cw;
+        float span[2];
+        for (int pass = 0; pass < 2; pass++) {
+            memset(&cw, 0, sizeof cw);
+            cw.nodes = nodes; cw.n = 3; cw.edges = pass ? lbl_direct : def_edges; cw.e = 3; cw.sel = -1; cw.activated = -1;
+            run(uw, build_gv, &cw, 4);
+            cui_rect wr = cui_get_rect(uw, cui_make_id(uw, "deps"));
+            float first = -1, last = -1;
+            for (float x = wr.x + 2; x < wr.x + wr.w - 2; x += 2) {
+                move(uw, build_gv, &cw, x, wr.y + wr.h * 0.5f);
+                if (cw.r.hovered == 0 && first < 0) first = x;
+                if (cw.r.hovered == 2) last = x;
+            }
+            span[pass] = first >= 0 && last >= 0 ? last - first : -1;
+        }
+        CHECK(span[0] > 0 && fabsf(span[1] - span[0] - 128) < 4);
+        cui_destroy(uw);
+    }
+
+    free(px_def); free(px_a); free(px_b);
+    cui_destroy(ui);
+}
+
 /* ------------------------------------------------------------------------ */
 /* network waterfall                                                        */
 
@@ -1110,6 +1303,10 @@ const char *cui__fl_dur(cui_ctx *ui, double s);
 const char *cui__fl_tick(cui_ctx *ui, double t, double step);
 double cui__fl_ruler_step(cui_ctx *ui, float pw, double t0, double t1, double origin);
 float cui__fl_tick_x(float px0, double k, double t0, double origin, double q, double step);
+const char *cui__fl_clock_tick(cui_ctx *ui, double t, double step, bool utc);
+bool cui__fl_clock_origin(double origin, double epoch, bool utc, double *out);
+const char *cui__date_md(cui_ctx *ui, int month0, int day);
+const char *cui__date_mdy(cui_ctx *ui, int month0, int day, int year);
 float cui__text_width(cui_ctx *ui, cui_font font, float size, const char *text, int len, bool tabular);
 static void test_time_ruler(void) {
     printf("time ruler: steps and units past a minute (hours-long and days-long traces)\n");
@@ -1200,6 +1397,117 @@ static void test_time_ruler(void) {
         cui_end_frame(ui);
     }
     CHECK(deep.end > deep.start);
+    /* clock_epoch: the ruler reads the local clock on whole clock steps */
+    {
+        const char *prev_tz = getenv("TZ");
+        char saved_tz[128] = "";
+        bool had_tz = prev_tz != NULL;
+        if (had_tz) snprintf(saved_tz, sizeof saved_tz, "%s", prev_tz);
+#if defined(_WIN32)
+        _putenv_s("TZ", "UTC");
+        _tzset();
+#else
+        setenv("TZ", "UTC", 1);
+        tzset();
+#endif
+        double sat = 1763164800;   /* Sat 15 Nov 2025 00:00 UTC */
+        cui_begin_frame(ui, 1.0f / 60.0f);
+        CHECK_STR(cui__fl_clock_tick(ui, sat + 14 * 3600, 3600, false), "14:00");
+        CHECK_STR(cui__fl_clock_tick(ui, sat, 3600, false), "Sat, Nov 15");         /* a day's start names the day */
+        CHECK_STR(cui__fl_clock_tick(ui, sat + 14 * 3600 + 5 * 60 + 30, 30, false), "14:05:30");
+        CHECK_STR(cui__fl_clock_tick(ui, sat + 86400, 86400, false), "Sun, Nov 16");
+        CHECK_STR(cui__fl_clock_tick(ui, sat - 10 * 86400, 86400, false), "Wed, Nov 5");   /* no zero before the day */
+        CHECK_STR(cui__fl_clock_tick(ui, sat, 30 * 86400, false), "Nov 15, 2025");
+        CHECK_STR(cui__fl_clock_tick(ui, sat + 1.25, 0.05, false), "00:00:01.250");
+        CHECK_STR(cui__fl_clock_tick(ui, sat + 1.9996, 0.001, false), "00:00:02.000");      /* rounds into the next second */
+        CHECK_STR(cui__fl_clock_tick(ui, sat + 1.000003, 1e-6, false), "00:00:01.000003"); /* microseconds below a millisecond */
+        CHECK_STR(cui__fl_clock_tick(ui, sat - 1e-7, 3600, false), "Sat, Nov 15");          /* a hair before midnight is midnight */
+#if defined(_WIN32)
+        CHECK_STR(cui__fl_clock_tick(ui, -86400 * 365.0, 86400, false), "");                /* Windows has no time before 1970 */
+#else
+        CHECK_STR(cui__fl_clock_tick(ui, -86400 * 365.0, 86400, false), "Wed, Jan 1");      /* before 1970: 1969 */
+#endif
+        /* Out-of-range and non-finite timestamps return "" cleanly without UB. */
+        CHECK_STR(cui__fl_clock_tick(ui, 1e20, 3600, false), "");
+        CHECK_STR(cui__fl_clock_tick(ui, -1e20, 3600, false), "");
+        CHECK_STR(cui__fl_clock_tick(ui, (double)NAN, 3600, false), "");
+        /* Custom cui_set_strings names flow into weekday/month clock labels. */
+        cui_strings custom = { .month_short = { [10] = "Nov." }, .weekday_short = { [5] = "Sa" } };
+        cui_set_strings(ui, &custom);
+        CHECK_STR(cui__fl_clock_tick(ui, sat, 3600, false), "Sa, Nov. 15");
+        /* day_first flips month/day order in shared formatters and clock labels, with English and custom names */
+        CHECK_STR(cui__date_md(ui, 10, 15), "Nov. 15");
+        CHECK_STR(cui__date_mdy(ui, 10, 15, 2025), "Nov. 15, 2025");
+        cui_strings df_en = { .day_first = true };
+        cui_set_strings(ui, &df_en);
+        CHECK_STR(cui__date_md(ui, 10, 15), "15 Nov");
+        CHECK_STR(cui__date_mdy(ui, 10, 15, 2025), "15 Nov 2025");
+        CHECK_STR(cui__fl_clock_tick(ui, sat, 3600, false), "Sat, 15 Nov");
+        CHECK_STR(cui__fl_clock_tick(ui, sat - 10 * 86400, 86400, false), "Wed, 5 Nov");
+        CHECK_STR(cui__fl_clock_tick(ui, sat, 30 * 86400, false), "15 Nov 2025");
+        CHECK_STR(cui__fl_clock_tick(ui, sat, 3600, true), "Sat, 15 Nov");
+        CHECK_STR(cui__fl_clock_tick(ui, sat, 30 * 86400, true), "15 Nov 2025");
+        custom.day_first = true;
+        cui_set_strings(ui, &custom);
+        CHECK_STR(cui__date_md(ui, 10, 15), "15 Nov.");
+        CHECK_STR(cui__date_mdy(ui, 10, 15, 2025), "15 Nov. 2025");
+        CHECK_STR(cui__fl_clock_tick(ui, sat, 3600, false), "Sa, 15 Nov.");
+        CHECK_STR(cui__fl_clock_tick(ui, sat, 30 * 86400, false), "15 Nov. 2025");
+        cui_set_strings(ui, NULL);
+        CHECK_STR(cui__date_md(ui, 10, 15), "Nov 15");
+        CHECK_STR(cui__date_mdy(ui, 10, 15, 2025), "Nov 15, 2025");
+        cui_end_frame(ui);
+        double mid = -1;
+        CHECK(cui__fl_clock_origin(14 * 3600 + 7, sat, false, &mid) && mid == 0);   /* midnight before the origin, in view time */
+        CHECK(cui__fl_clock_origin(30 * 3600, sat, false, &mid) && mid == 86400);
+        CHECK(cui__fl_clock_origin(-3600, sat + 0.5, false, &mid) && mid == -86400.5);
+        CHECK(cui__fl_clock_origin(30 * 3600, sat + 0.5, true, &mid) && mid == 86400 - 0.5);
+        mid = 7;
+        CHECK(!cui__fl_clock_origin(0, 1e20, false, &mid) && mid == 7);              /* out of range: durations instead */
+        CHECK(!cui__fl_clock_origin(0, (double)NAN, false, &mid) && mid == 7);
+        static cui_trace_track ct[1] = { { "Lane" } };
+        static cui_trace_span cs[1] = { { "Work", 3600, 7200, 0, 0 } };
+        cui_trace_view cv = { 0, 86400, 0 };
+        int csel = -1;
+        static cui_flame_span cf[1] = { { "Work", 3600, 7200, 0, 0 } };
+        cui_flame_view fv = { 0, 86400, 0 };
+        int fsel = -1;
+        cui_begin_frame(ui, 1.0f / 60.0f);
+        cui_trace_view(ui, "clock", ct, 1, cs, 1, &cv, &csel, .height = 200, .clock_epoch = sat);
+        cui_flame_graph(ui, "fclock", cf, 1, &fv, &fsel, .height = 120, .clock_epoch = sat);
+        cui_trace_view(ui, "clock-utc", ct, 1, cs, 1, &cv, &csel, .height = 120, .clock_epoch = sat, .utc = true);
+        /* Non-finite and finite out-of-range clock_epoch values fall back without UB. */
+        cui_trace_view(ui, "clock-inf", ct, 1, cs, 1, &cv, &csel, .height = 120, .clock_epoch = (double)INFINITY);
+        cui_flame_graph(ui, "fclock-nan", cf, 1, &fv, &fsel, .height = 120, .clock_epoch = (double)NAN);
+        cui_trace_view(ui, "clock-far", ct, 1, cs, 1, &cv, &csel, .height = 120, .clock_epoch = 1e20);
+        cui_flame_graph(ui, "fclock-negfar", cf, 1, &fv, &fsel, .height = 120, .clock_epoch = -1e20);
+        cui_end_frame(ui);
+        CHECK(cv.end > cv.start && fv.end > fv.start);
+        /* five hours behind UTC in November: local labels and midnights move, .utc ones do not */
+#if defined(_WIN32)
+        _putenv_s("TZ", "EST5EDT");
+        _tzset();
+#else
+        setenv("TZ", "EST5EDT", 1);
+        tzset();
+#endif
+        cui_begin_frame(ui, 1.0f / 60.0f);
+        CHECK_STR(cui__fl_clock_tick(ui, sat, 3600, false), "19:00");
+        CHECK_STR(cui__fl_clock_tick(ui, sat + 5 * 3600, 3600, false), "Sat, Nov 15");
+        CHECK_STR(cui__fl_clock_tick(ui, sat, 3600, true), "Sat, Nov 15");
+        CHECK_STR(cui__fl_clock_tick(ui, sat + 14 * 3600, 3600, true), "14:00");
+        CHECK_STR(cui__fl_clock_tick(ui, sat, 30 * 86400, true), "Nov 15, 2025");
+        cui_end_frame(ui);
+        CHECK(cui__fl_clock_origin(0, sat, false, &mid) && mid == -19 * 3600.0);
+        CHECK(cui__fl_clock_origin(0, sat, true, &mid) && mid == 0);
+#if defined(_WIN32)
+        _putenv_s("TZ", had_tz ? saved_tz : "");
+        _tzset();
+#else
+        if (had_tz) setenv("TZ", saved_tz, 1); else unsetenv("TZ");
+        tzset();
+#endif
+    }
     cui_destroy(ui);
 }
 
@@ -1476,6 +1784,106 @@ static void test_regex_noncapture(void) {
     CHECK(cui_regex_search("x(?:y)?(z)?", 0, "x", -1, 0, &m, NULL) == 1 && m.groups == 1 && m.group_start[1] == -1);
 }
 
+static void test_regex_regressions(void) {
+    printf("regex regressions: parse depth, large linear search, deep non-backtracking repeats, [\\b], (?P<name>), UTF-8 byte backtrack\n");
+    cui_regex_match m;
+    const char *err = NULL;
+    int a = 0, b = 0;
+
+    /* 1. Deeply nested non-capturing groups must return a parse error cleanly, not overflow the stack */
+    enum { NEST = 10000 };
+    char *deep = malloc((size_t)NEST * 4 + 2);
+    CHECK(deep != NULL);
+    for (int k = 0; k < NEST; k++) memcpy(deep + k * 3, "(?:", 3);
+    deep[NEST * 3] = 'a';
+    memset(deep + NEST * 3 + 1, ')', NEST);
+    deep[NEST * 4 + 1] = 0;
+    CHECK(cui_regex_search(deep, 0, "a", -1, 0, &m, &err) == -1 && err && err[0]);
+    free(deep);
+
+    /* 2. Searching a large non-matching buffer must not exhaust step budget */
+    enum { HUGE_N = 900002 };
+    char *huge = malloc(HUGE_N);
+    CHECK(huge != NULL);
+    memset(huge, 'a', HUGE_N - 2);
+    huge[HUGE_N - 2] = 0;
+    err = NULL;
+    CHECK(cui_regex_search("b", 0, huge, HUGE_N - 2, 0, &m, &err) == 0 && !err);
+    huge[HUGE_N - 2] = 'b';
+    huge[HUGE_N - 1] = 0;
+    CHECK(cui_regex_search("b", 0, huge, HUGE_N - 1, 0, &m, &err) == 1 && m.start == HUGE_N - 2 && m.end == HUGE_N - 1 && !err);
+    free(huge);
+
+    /* 3. Non-backtracking repeated groups must succeed on long inputs */
+    char ab400[401];
+    for (int k = 0; k < 200; k++) { ab400[k * 2] = 'a'; ab400[k * 2 + 1] = 'b'; }
+    ab400[400] = 0;
+    CHECK(cui_regex_search("^(?:ab?)*$", 0, ab400, 400, 0, &m, &err) == 1 && m.start == 0 && m.end == 400 && !err);
+
+    char ab2000[2001];
+    for (int k = 0; k < 1000; k++) { ab2000[k * 2] = 'a'; ab2000[k * 2 + 1] = 'b'; }
+    ab2000[2000] = 0;
+    CHECK(cui_regex_search("^(a|b)*$", 0, ab2000, 2000, 0, &m, &err) == 1 &&
+          m.start == 0 && m.end == 2000 && m.group_start[1] == 1999 && m.group_end[1] == 2000 && !err);
+
+    char lazy502[502];
+    memset(lazy502, 'a', 500);
+    lazy502[500] = 'c';
+    lazy502[501] = 0;
+    CHECK(cui_regex_search("(?:a|b)+?c", 0, lazy502, 501, 0, &m, &err) == 1 && m.start == 0 && m.end == 501 && !err);
+
+    /* 4. [\b] inside a character class matches backspace (0x08), [\B] is an error */
+    CHECK(rx("[\\b]", 0, "a\bc", 0, &a, &b) == 1 && a == 1 && b == 2);
+    CHECK(rx("[\\b]", 0, "abc", 0, &a, &b) == 0);
+    err = NULL;
+    CHECK(cui_regex_search("[\\B]", 0, "B", -1, 0, &m, &err) == -1 && err && err[0]);
+
+    /* 5. (?P<name>...) requires '<' right after 'P' */
+    err = NULL;
+    CHECK(cui_regex_search("(?Pxname>a)", 0, "a", -1, 0, &m, &err) == -1 && err && err[0]);
+    CHECK(cui_regex_search("(?P<name>a)", 0, "a", -1, 0, &m, NULL) == 1 && !strcmp(m.group_name[1], "name"));
+
+    /* 6. Byte-class backtracking steps back by 1 byte without skipping UTF-8 continuation bytes */
+    CHECK(rx("^[^x]*\\xA9$", 0, "\xc3\xa9", 0, &a, &b) == 1 && a == 0 && b == 2);
+    CHECK(rx("^[^x]*z$", 0, "\xc3\xa9", 0, &a, &b) == 0);
+    CHECK(rx("^.*\\xA9$", 0, "\xc3\xa9", 0, &a, &b) == 0);
+
+    /* 7. Every character a repeat takes is a step: a{100000}y over a megabyte of a's scans
+     * 10^11 characters and stops at the budget at once, where it took a minute */
+    enum { MEGA = 1 << 20 };
+    char *mega = malloc(MEGA + 1);
+    CHECK(mega != NULL);
+    memset(mega, 'a', MEGA);
+    mega[MEGA] = 0;
+    err = NULL;
+    CHECK(cui_regex_search("a{100000}y", 0, mega, MEGA, 0, &m, &err) == -2 && err);
+    CHECK(cui_regex_search("a{100000}", 0, mega, MEGA, 0, &m, &err) == 1 && m.start == 0 && m.end == 100000);
+    free(mega);
+
+    /* 8. . takes a whole character of at most four bytes, so one step is never a long run of
+     * continuation bytes: 2^18 ways through (?:|) each tried . on a megabyte "character" (143 s) */
+    CHECK(rx("^.$", 0, "\xc3\x80\x80\x80\x80", 0, &a, &b) == 0);
+    CHECK(rx("^..$", 0, "\xc3\x80\x80\x80\x80", 0, &a, &b) == 1 && a == 0 && b == 5);
+    CHECK(rx("^.$", 0, "\xf0\x9f\x98\x80", 0, &a, &b) == 1 && a == 0 && b == 4);
+
+    /* 9. .+ gives back the character it took: after [^x]* gave back the end of a character, .
+     * took its continuation bytes one at a time, and giving one back must not skip the other */
+    CHECK(rx("^[^x]*.+\\x82\\xAC$", 0, "\xe2\x82\xac", 0, &a, &b) == 0);
+    CHECK(rx("^[^x]*.+\\xAC$", 0, "\xe2\x82\xac", 0, &a, &b) == 1 && a == 0 && b == 3);
+    CHECK(rx("^(.*)\\x82", 0, "\xe2\x82\xac\xe2\x82\xac", 0, &a, &b) == 0);
+    CHECK(rx("^(.*).$", 0, "a\xe2\x82\xac", 0, &a, &b) == 1 && b == 4);
+    mega = malloc(MEGA + 1);
+    CHECK(mega != NULL);
+    mega[0] = (char)0xc3;
+    memset(mega + 1, 0x80, MEGA - 1);
+    mega[MEGA] = 0;
+    char wide[128] = "";
+    for (int k = 0; k < 18; k++) strcat(wide, "(?:|)");
+    strcat(wide, ".x");
+    CHECK(cui_regex_search(wide, 0, mega, MEGA, 0, &m, NULL) == 0);
+    free(mega);
+}
+
 typedef struct { char pat[128]; char text[512]; int flags; cui_regex_tester_result r; } rt_ctx;
 static void build_rt(cui_ctx *ui, void *u) {
     rt_ctx *c = u;
@@ -1657,6 +2065,13 @@ static void test_request(void) {
     cui_destroy(ui);
 }
 
+static uint64_t devtools_draw_hash(cui_ctx *ui) {
+    const cui_draw_data *d = cui_get_draw_data(ui);
+    uint64_t h = 1469598103934665603ull;
+    const unsigned char *b = (const unsigned char *)d->vertices;
+    for (size_t i = 0; i < sizeof(cui_vertex) * (size_t)d->vertex_count; i++) h = (h ^ b[i]) * 1099511628211ull;
+    return h;
+}
 static float up_days[90];
 typedef struct { cui_uptime_result r; } up_ctx;
 static void build_up(cui_ctx *ui, void *u) {
@@ -1675,6 +2090,21 @@ static void test_uptime(void) {
     int want = 89;
     float x, y;
     CHECK(find(ui, build_up, &c, r, &c.r.day, want, &x, &y) && c.r.service == 0);   /* the latest day is reachable */
+    /* passive tooltip honors cui_strings.day_first while hovering the same day bar */
+    {
+        static const cui_strings df_off = { .day_first = false }, df_on = { .day_first = true };
+        for (int f = 0; f < 16; f++) { cui_begin_frame(ui, 0.1f); build_up(ui, &c); cui_end_frame(ui); }
+        uint64_t h_null = devtools_draw_hash(ui);
+        cui_set_strings(ui, &df_off);
+        for (int f = 0; f < 3; f++) { cui_begin_frame(ui, 0.1f); build_up(ui, &c); cui_end_frame(ui); }
+        uint64_t h_off = devtools_draw_hash(ui);
+        cui_set_strings(ui, &df_on);
+        for (int f = 0; f < 3; f++) { cui_begin_frame(ui, 0.1f); build_up(ui, &c); cui_end_frame(ui); }
+        uint64_t h_on = devtools_draw_hash(ui);
+        cui_set_strings(ui, NULL);
+        CHECK(h_off == h_null);
+        CHECK(h_on != h_null);
+    }
     cui_set_viewport(ui, 300, 400, 1);
     run(ui, build_up, &c, 3);
     r = cui_get_rect(ui, cui_make_id(ui, "status"));
@@ -2035,6 +2465,273 @@ static void test_random2(void) {
     CHECK(frames == 12 * 700);
 }
 
+typedef struct {
+    cui_trace_track tracks[2];
+    cui_trace_span *s; int n;
+    cui_trace_view view;
+    cui_trace_result r;
+    int sel;
+    float panel_w;
+    float gutter_w;
+} tr_gutter_ctx;
+static void build_tr_gutter(cui_ctx *ui, void *u) {
+    tr_gutter_ctx *c = u;
+    c->r = cui_trace_view(ui, "trace-gutter", c->tracks, 2, c->s, c->n, &c->view, &c->sel,
+                          .width = CUI_PX(c->panel_w), .height = 220, .gutter_width = c->gutter_w);
+}
+static void test_trace_gutter_width(void) {
+    printf("trace viewer: configurable gutter_width, clamping, folding, and resize consistency\n");
+    static cui_trace_span sp[] = {
+        { "Root", 0.0, 10.0, 0, 0 }, { "Child", 1.0, 5.0, 0, 1 }, { "Other", 0.0, 10.0, 1, 0 },
+    };
+    cui_trace_sort(sp, 3);
+    tr_gutter_ctx c;
+    memset(&c, 0, sizeof c);
+    c.tracks[0].name = "session-with-a-long-descriptive-name";
+    c.tracks[1].name = "worker-lane";
+    c.s = sp; c.n = 3; c.sel = -1;
+    c.panel_w = 900; c.gutter_w = 0;
+    cui_ctx *ui = new_ctx(960, 400);
+    run(ui, build_tr_gutter, &c, 3);
+    cui_id id = cui_make_id(ui, "trace-gutter");
+    cui_rect tr_rect = cui_get_rect(ui, id);
+    cui_rect sr_def = cui_trace_span_rect(ui, id, &sp[0]);
+    CHECK(fabsf(sr_def.x - (tr_rect.x + 150.0f + 8.0f)) < 0.1f);
+    /* Narrow panel with default 0 uses 96 pt gutter */
+    c.panel_w = 480;
+    run(ui, build_tr_gutter, &c, 2);
+    tr_rect = cui_get_rect(ui, id);
+    cui_rect sr_narrow = cui_trace_span_rect(ui, id, &sp[0]);
+    CHECK(fabsf(sr_narrow.x - (tr_rect.x + 96.0f + 8.0f)) < 0.1f);
+    /* Custom 260 pt gutter shifts plot right and widens the clickable fold gutter */
+    c.panel_w = 900; c.gutter_w = 260;
+    run(ui, build_tr_gutter, &c, 2);
+    tr_rect = cui_get_rect(ui, id);
+    cui_rect sr_wide = cui_trace_span_rect(ui, id, &sp[0]);
+    CHECK(fabsf(sr_wide.x - (tr_rect.x + 260.0f + 8.0f)) < 0.1f);
+    CHECK(!c.tracks[0].collapsed);
+    click(ui, build_tr_gutter, &c, tr_rect.x + 220.0f, sr_wide.y + sr_wide.h * 0.5f);
+    CHECK(c.tracks[0].collapsed);
+    click(ui, build_tr_gutter, &c, tr_rect.x + 220.0f, sr_wide.y + sr_wide.h * 0.5f);
+    CHECK(!c.tracks[0].collapsed);
+    /* Too narrow clamps up to 48; too wide clamps to panel_w - 80; very narrow panel clamps to half */
+    c.gutter_w = 12;
+    run(ui, build_tr_gutter, &c, 2);
+    CHECK(fabsf(cui_trace_span_rect(ui, id, &sp[0]).x - (tr_rect.x + 48.0f + 8.0f)) < 0.1f);
+    c.gutter_w = 10000;
+    run(ui, build_tr_gutter, &c, 2);
+    CHECK(fabsf(cui_trace_span_rect(ui, id, &sp[0]).x - (tr_rect.x + 820.0f + 8.0f)) < 0.1f);
+    c.panel_w = 120; c.gutter_w = 260;
+    run(ui, build_tr_gutter, &c, 2);
+    tr_rect = cui_get_rect(ui, id);
+    CHECK(fabsf(cui_trace_span_rect(ui, id, &sp[0]).x - (tr_rect.x + 60.0f + 8.0f)) < 0.1f);
+    /* Non-positive and non-finite requests fall back to the responsive default */
+    c.panel_w = 900;
+    const float bad[] = { -20.0f, (float)NAN, (float)INFINITY, -(float)INFINITY };
+    for (int i = 0; i < 4; i++) {
+        c.gutter_w = bad[i];
+        run(ui, build_tr_gutter, &c, 2);
+        tr_rect = cui_get_rect(ui, id);
+        CHECK(fabsf(cui_trace_span_rect(ui, id, &sp[0]).x - (tr_rect.x + 150.0f + 8.0f)) < 0.1f);
+    }
+    /* Paint-vs-build consistency: resizing from 900 to 300 in one frame immediately clamps to 220
+     * and draws the same vertices as the following steady frame. */
+    c.panel_w = 900; c.gutter_w = 260;
+    run(ui, build_tr_gutter, &c, 2);
+    c.panel_w = 300;
+    run(ui, build_tr_gutter, &c, 1);
+    tr_rect = cui_get_rect(ui, id);
+    CHECK(fabsf(cui_trace_span_rect(ui, id, &sp[0]).x - (tr_rect.x + 220.0f + 8.0f)) < 0.1f);
+    enum { CAP = 40000 };
+    cui_vec2 *resized = malloc(sizeof *resized * CAP), *steady = malloc(sizeof *steady * CAP);
+    int n_resized = trm_vertices(ui, resized, CAP);
+    run(ui, build_tr_gutter, &c, 1);
+    int n_steady = trm_vertices(ui, steady, CAP);
+    bool same = n_resized == n_steady && n_resized <= CAP;
+    for (int i = 0; same && i < n_resized; i++)
+        same = fabsf(resized[i].x - steady[i].x) < 0.01f && fabsf(resized[i].y - steady[i].y) < 0.01f;
+    CHECK(same);
+    free(resized); free(steady);
+    cui_destroy(ui);
+}
+
+typedef struct {
+    cui_trace_track tracks[8];
+    int nt;
+    cui_trace_span *s; int n;
+    cui_trace_view view;
+    cui_trace_result r;
+    int sel;
+} tr_hov_ctx;
+static void build_tr_hov(cui_ctx *ui, void *u) {
+    tr_hov_ctx *c = u;
+    c->r = cui_trace_view(ui, "trace-hov", c->tracks, c->nt, c->s, c->n, &c->view, &c->sel, .width = CUI_PX(800), .height = 120);
+}
+typedef struct {
+    cui_flame_span *s; int n;
+    cui_flame_view view;
+    cui_flame_result r;
+    int sel;
+    double min_range;
+} fl_hov_ctx;
+static void build_fl_hov(cui_ctx *ui, void *u) {
+    fl_hov_ctx *c = u;
+    c->r = cui_flame_graph(ui, "flame-hov", c->s, c->n, &c->view, &c->sel, .width = CUI_PX(800), .height = 120, .min_range = c->min_range);
+}
+static void test_trace_flame_hover_info(void) {
+    printf("trace and flame: hovered_track, has_hover_time, hover_time (gutter, empty, span, ruler, pan, extreme)\n");
+    static cui_trace_span tsp[] = {
+        { "Main", 0.0, 4.0, 0, 0 }, { "Worker", 0.0, 2.0, 1, 0 }, { "Tail", 9.0, 10.0, 0, 0 },
+    };
+    cui_trace_sort(tsp, 3);
+    tr_hov_ctx tc;
+    memset(&tc, 0, sizeof tc);
+    tc.nt = 8;
+    for (int i = 0; i < tc.nt; i++) tc.tracks[i].name = i == 0 ? "Lane 0" : (i == 1 ? "Lane 1" : "Extra");
+    tc.s = tsp; tc.n = 3; tc.sel = -1;
+    cui_ctx *ui = new_ctx(900, 400);
+    run(ui, build_tr_hov, &tc, 3);
+    cui_id tid = cui_make_id(ui, "trace-hov");
+    cui_rect tr = cui_get_rect(ui, tid);
+    cui_rect s0 = cui_trace_span_rect(ui, tid, &tsp[0]);
+    cui_rect s1 = cui_trace_span_rect(ui, tid, &tsp[2]);
+    /* Outside panel */
+    move(ui, build_tr_hov, &tc, tr.x + tr.w + 20, tr.y + tr.h + 20);
+    CHECK(tc.r.hovered == -1 && tc.r.hovered_track == -1 && !tc.r.has_hover_time && tc.r.hover_time == 0);
+    /* Over gutter on lane 0 and lane 1 */
+    move(ui, build_tr_hov, &tc, tr.x + 40, s0.y + s0.h * 0.5f);
+    CHECK(tc.r.hovered == -1 && tc.r.hovered_track == 0 && !tc.r.has_hover_time && tc.r.hover_time == 0);
+    move(ui, build_tr_hov, &tc, tr.x + 40, s1.y + s1.h * 0.5f);
+    CHECK(tc.r.hovered == -1 && tc.r.hovered_track == 1 && !tc.r.has_hover_time && tc.r.hover_time == 0);
+    /* Over empty plot space in lane 1 at t = 5.0 (midway across 0..10) */
+    float plot_x = tr.x + 150.0f + 8.0f;
+    float plot_w = tr.w - 150.0f - 1.0f - 16.0f;
+    move(ui, build_tr_hov, &tc, plot_x + plot_w * 0.5f, s1.y + s1.h * 0.5f);
+    CHECK(tc.r.hovered == -1 && tc.r.hovered_track == 1 && tc.r.has_hover_time && fabs(tc.r.hover_time - 5.0) < 0.05);
+    /* Over span 0 in lane 0 at t = 2.0 */
+    move(ui, build_tr_hov, &tc, plot_x + plot_w * 0.2f, s0.y + s0.h * 0.5f);
+    CHECK(tc.r.hovered == 0 && tc.r.hovered_track == 0 && tc.r.has_hover_time && fabs(tc.r.hover_time - 2.0) < 0.05);
+    /* Scrolled down, pointer over ruler: time is reported, but no scrolled-off track/span is hit */
+    tc.view.scroll = 40.0f;
+    run(ui, build_tr_hov, &tc, 1);
+    move(ui, build_tr_hov, &tc, plot_x + plot_w * 0.5f, tr.y + 10.0f);
+    CHECK(tc.r.hovered == -1 && tc.r.hovered_track == -1 && tc.r.has_hover_time && fabs(tc.r.hover_time - 5.0) < 0.05);
+    tc.view.scroll = 0;
+    run(ui, build_tr_hov, &tc, 1);
+    /* While panning: hovered, hovered_track, and has_hover_time are cleared */
+    move(ui, build_tr_hov, &tc, plot_x + plot_w * 0.5f, s1.y + s1.h * 0.5f);
+    cui_input_mouse_button(ui, 0, true);
+    run(ui, build_tr_hov, &tc, 1);
+    cui_input_mouse_move(ui, plot_x + plot_w * 0.5f + 25.0f, s1.y + s1.h * 0.5f);
+    run(ui, build_tr_hov, &tc, 1);
+    CHECK(tc.r.hovered == -1 && tc.r.hovered_track == -1 && !tc.r.has_hover_time && tc.r.hover_time == 0);
+    cui_input_mouse_button(ui, 0, false);
+    run(ui, build_tr_hov, &tc, 1);
+    /* Empty spans: no hover_time, but lane hover in gutter still works */
+    tc.s = NULL; tc.n = 0;
+    run(ui, build_tr_hov, &tc, 2);
+    move(ui, build_tr_hov, &tc, plot_x + plot_w * 0.5f, s0.y + s0.h * 0.5f);
+    CHECK(!tc.r.has_hover_time && tc.r.hover_time == 0 && tc.r.hovered_track == 0);
+    /* Extreme timestamp range near 1e9 with 1e-6 span */
+    static cui_trace_span tsp_hi[] = { { "Tick", 1e9, 1e9 + 1e-6, 0, 0 } };
+    tc.s = tsp_hi; tc.n = 1; tc.view.start = 0; tc.view.end = 0;
+    run(ui, build_tr_hov, &tc, 2);
+    move(ui, build_tr_hov, &tc, plot_x + plot_w * 0.5f, s0.y + s0.h * 0.5f);
+    CHECK(tc.r.has_hover_time && fabs(tc.r.hover_time - (1e9 + 0.5e-6)) < 2e-8);
+
+    /* Flame graph */
+    static cui_flame_span fsp[] = {
+        { "Root", 0.0, 4.0, 0 }, { "Tail", 8.0, 10.0, 0 },
+        { "D1", 0.0, 4.0, 1 }, { "D2", 0.0, 4.0, 2 }, { "D3", 0.0, 4.0, 3 }, { "D4", 0.0, 4.0, 4 }, { "D5", 0.0, 4.0, 5 },
+    };
+    cui_flame_sort(fsp, 7);
+    fl_hov_ctx fc;
+    memset(&fc, 0, sizeof fc);
+    fc.s = fsp; fc.n = 7; fc.sel = -1;
+    run(ui, build_fl_hov, &fc, 3);
+    cui_id fid = cui_make_id(ui, "flame-hov");
+    cui_rect fr = cui_get_rect(ui, fid);
+    cui_rect fs0 = cui_flame_span_rect(ui, fid, &fsp[0]);
+    float fpx = fr.x + 8.0f, fpw = fr.w - 16.0f;
+    /* Outside panel */
+    move(ui, build_fl_hov, &fc, fr.x + fr.w + 20, fr.y + fr.h + 20);
+    CHECK(fc.r.hovered == -1 && !fc.r.has_hover_time && fc.r.hover_time == 0);
+    /* Empty space between spans at t = 6.0 */
+    move(ui, build_fl_hov, &fc, fpx + fpw * 0.6f, fs0.y + fs0.h * 0.5f);
+    CHECK(fc.r.hovered == -1 && fc.r.has_hover_time && fabs(fc.r.hover_time - 6.0) < 0.05);
+    /* On span 0 at t = 2.0 */
+    move(ui, build_fl_hov, &fc, fpx + fpw * 0.2f, fs0.y + fs0.h * 0.5f);
+    CHECK(fc.r.hovered == 0 && fc.r.has_hover_time && fabs(fc.r.hover_time - 2.0) < 0.05);
+    /* Scrolled down, pointer over ruler: time is reported, no scrolled-off span is hit */
+    fc.view.scroll = 40.0f;
+    run(ui, build_fl_hov, &fc, 1);
+    move(ui, build_fl_hov, &fc, fpx + fpw * 0.2f, fr.y + 10.0f);
+    CHECK(fc.r.hovered == -1 && fc.r.has_hover_time && fabs(fc.r.hover_time - 2.0) < 0.05);
+    fc.view.scroll = 0;
+    run(ui, build_fl_hov, &fc, 1);
+    /* While panning */
+    cui_input_mouse_button(ui, 0, true);
+    run(ui, build_fl_hov, &fc, 1);
+    cui_input_mouse_move(ui, fpx + fpw * 0.2f + 25.0f, fs0.y + fs0.h * 0.5f);
+    run(ui, build_fl_hov, &fc, 1);
+    CHECK(fc.r.hovered == -1 && !fc.r.has_hover_time && fc.r.hover_time == 0);
+    cui_input_mouse_button(ui, 0, false);
+    run(ui, build_fl_hov, &fc, 1);
+    /* Empty flame graph */
+    fc.s = NULL; fc.n = 0;
+    run(ui, build_fl_hov, &fc, 2);
+    move(ui, build_fl_hov, &fc, fpx + fpw * 0.5f, fs0.y + fs0.h * 0.5f);
+    CHECK(fc.r.hovered == -1 && !fc.r.has_hover_time && fc.r.hover_time == 0);
+    /* Extreme timestamp range near 1e9 with 1e-6 span */
+    static cui_flame_span fsp_hi[] = { { "Tick", 1e9, 1e9 + 1e-6, 0 } };
+    fc.s = fsp_hi; fc.n = 1; fc.view.start = 0; fc.view.end = 0; fc.min_range = 1e-9;
+    run(ui, build_fl_hov, &fc, 2);
+    move(ui, build_fl_hov, &fc, fpx + fpw * 0.5f, fs0.y + fs0.h * 0.5f);
+    CHECK(fc.r.has_hover_time && fabs(fc.r.hover_time - (1e9 + 0.5e-6)) < 2e-8);
+    cui_destroy(ui);
+}
+
+static void test_day_first_devtools(void) {
+    printf("day_first: trace clock ruler, schedule picker, and time histogram honor cui_strings.day_first\n");
+    cui_ctx *ui = new_ctx(900, 500);
+    static const cui_strings df_on = { .day_first = true };
+    static const cui_strings df_off = { .day_first = false };
+    double sat = 1763164800;   /* Sat 15 Nov 2025 00:00 UTC */
+    static cui_trace_track ct[1] = { { "Lane" } };
+    static cui_trace_span cs[1] = { { "Work", 0, 5 * 86400.0, 0, 0 } };
+    cui_trace_view cv = { 0, 5 * 86400.0, 0 };
+    int csel = -1;
+    char expr[64] = "30 9 * * 1";
+    static const float hist_counts[48] = { 1, 2, 3, 4, 2, 1, 3, 5, 2, 1, 4, 3, 1, 2, 3, 4, 2, 1, 3, 5, 2, 1, 4, 3,
+                                           1, 2, 3, 4, 2, 1, 3, 5, 2, 1, 4, 3, 1, 2, 3, 4, 2, 1, 3, 5, 2, 1, 4, 3 };
+    const cui_histogram_series hs = { "Req", hist_counts, CUI_TONE_INFO };
+    double hs0 = 0, hs1 = 0;
+    for (int kind = 0; kind < 3; kind++) {
+        uint64_t h_null = 0, h_off = 0, h_on = 0;
+        for (int pass = 0; pass < 3; pass++) {
+            cui_set_strings(ui, pass == 0 ? NULL : pass == 1 ? &df_off : &df_on);
+            for (int f = 0; f < 2; f++) {
+                cui_begin_frame(ui, 1.0f / 60.0f);
+                if (kind == 0)
+                    cui_trace_view(ui, "df-tr", ct, 1, cs, 1, &cv, &csel, .height = 180, .clock_epoch = sat, .utc = true);
+                else if (kind == 1)
+                    cui_schedule_picker(ui, "df-sc", expr, sizeof expr, .now = (int64_t)sat, .utc = true, .next_count = 3);
+                else
+                    cui_time_histogram(ui, "df-th", sat, 3600.0, 48, &hs, 1, &hs0, &hs1, .utc = true, .height = 160);
+                cui_end_frame(ui);
+            }
+            uint64_t h = devtools_draw_hash(ui);
+            if (pass == 0) h_null = h;
+            else if (pass == 1) h_off = h;
+            else h_on = h;
+        }
+        CHECK(h_off == h_null);
+        CHECK(h_on != h_null);
+    }
+    cui_set_strings(ui, NULL);
+    cui_destroy(ui);
+}
+
 int main(void) {
     g_sw = cui_sw_create();
     test_cron();
@@ -2048,6 +2745,7 @@ int main(void) {
     test_commits();
     test_graph();
     test_graph_plain();
+    test_graph_edge_options();
     test_hosted_graph_anchor();
     test_waterfall();
     test_span_palette();
@@ -2055,10 +2753,14 @@ int main(void) {
     test_trace_links();
     test_trace_links_move();
     test_time_ruler();
+    test_day_first_devtools();
     test_trace_wheel_scroll_zoom();
+    test_trace_gutter_width();
+    test_trace_flame_hover_info();
     test_random();
     test_regex();
     test_regex_noncapture();
+    test_regex_regressions();
     test_regex_tester();
     test_url();
     test_test_explorer();

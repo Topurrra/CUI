@@ -73,6 +73,7 @@ typedef struct cui__ios_event {
 static pthread_mutex_t cui__ios_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t cui__ios_wake = PTHREAD_COND_INITIALIZER;
 static cui__ios_event *cui__ios_head, *cui__ios_tail;
+static bool cui__ios_woken;   /* cui_app_wake since the last wait */
 
 static void cui__ios_post(cui__ios_event *e) {
     e->next = NULL;
@@ -490,11 +491,18 @@ void cui__plat_set_title(cui_app *app, const char *title) { (void)app; (void)tit
 void cui__plat_set_size(cui_app *app, int w, int h) { (void)app; (void)w; (void)h; }
 void cui__plat_show(cui_app *app) { (void)app; }   /* the window is up before the app thread starts */
 void *cui__plat_native(cui_app *app) { return (__bridge void *)cui__ios_p(app).window; }
+void *cui__plat_native_display(cui_app *app) { (void)app; return NULL; }
+bool cui__plat_window_op(cui_app *app, int op) { (void)app; (void)op; return false; }   /* system title bar only */
+bool cui__plat_gl_begin_async(cui_app *app) { (void)app; return false; }
+bool cui__plat_gl_end_async(cui_app *app, bool wait, bool vsync, cui_gl_renderer **out) { (void)app; (void)wait; (void)vsync; *out = NULL; return true; }
+bool cui__plat_position(cui_app *app, int *x, int *y) { (void)app; (void)x; (void)y; return false; }
 
 /* one fullscreen window: no window management, nothing to change or report */
 void cui__plat_maximize(cui_app *app) { (void)app; }
 void cui__plat_minimize(cui_app *app) { (void)app; }
 void cui__plat_restore(cui_app *app) { (void)app; }
+void cui__plat_set_fullscreen(cui_app *app, bool on) { (void)app; (void)on; }
+bool cui__plat_is_fullscreen(cui_app *app) { (void)app; return false; }
 void cui__plat_set_position(cui_app *app, int x, int y) { (void)app; (void)x; (void)y; }
 
 cui_window_state cui__plat_window_state(cui_app *app) {
@@ -535,6 +543,15 @@ static void cui__ios_text_input_rect(void *user, cui_rect caret) {
 
 /* ---- wait: give the app thread's time to the OS, then drain pending input ---- */
 
+void cui__plat_wake(cui_app *app) {
+    (void)app;
+    pthread_mutex_lock(&cui__ios_lock);
+    cui__ios_woken = true;
+    pthread_cond_signal(&cui__ios_wake);
+    pthread_mutex_unlock(&cui__ios_lock);
+}
+
+/* A signal sent before the wait needs a predicate of its own. */
 void cui__plat_wait(cui_app *app, double timeout) {
     struct timespec ts;
     bool timed = timeout > 0;
@@ -547,12 +564,13 @@ void cui__plat_wait(cui_app *app, double timeout) {
     pthread_mutex_lock(&cui__ios_lock);
     /* events can land between the last drain and this wait: only sleep
      * while the queue is actually empty, and re-check after each wakeup */
-    while (timeout < 0 && !cui__ios_head) pthread_cond_wait(&cui__ios_wake, &cui__ios_lock);
+    while (timeout < 0 && !cui__ios_head && !cui__ios_woken) pthread_cond_wait(&cui__ios_wake, &cui__ios_lock);
     if (timed) {
-        while (timeout > 0 && !cui__ios_head) {
+        while (timeout > 0 && !cui__ios_head && !cui__ios_woken) {
             if (pthread_cond_timedwait(&cui__ios_wake, &cui__ios_lock, &ts) == ETIMEDOUT) break;
         }
     }
+    cui__ios_woken = false;
     pthread_mutex_unlock(&cui__ios_lock);
     cui__ios_drain(app->ui);
 }

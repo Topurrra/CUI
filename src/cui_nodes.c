@@ -61,6 +61,16 @@ static cui_vec2 cui__nc_screen(const cui__nc_view *v, float x, float y) {
     return s;
 }
 
+/* The view as painted: this frame's canvas rectangle, panned as it was built. The cards are placed
+ * by their offset in the canvas, so when the canvas moved since the last frame the lines, the grid
+ * and the marquee follow them this way rather than last frame's rectangle. */
+static cui__nc_view cui__nc_paint_view(const cui__nc_view *v, cui_rect r) {
+    cui__nc_view p = *v;
+    p.ox = r.x + (v->ox - v->r.x); p.oy = r.y + (v->oy - v->r.y);
+    p.r = r;
+    return p;
+}
+
 /* distance from p to the segment a-b, for picking a line under the pointer */
 static float cui__nc_seg_dist(cui_vec2 p, cui_vec2 a, cui_vec2 b) {
     float vx = b.x - a.x, vy = b.y - a.y, wx = p.x - a.x, wy = p.y - a.y;
@@ -452,10 +462,11 @@ static void cui__paint_ne_canvas(cui_ctx *ui, cui_node *n, void *data) {
     cui__ne_build *b = data;
     cui__ne_state *st = b->st;
     cui_rect r = n->rect;
+    cui__nc_view pv = cui__nc_paint_view(&b->v, r);
     if (!b->disabled) cui__nc_paint_wheel_hit(ui, cui__ne_scroll_id(b->id), r);
     float z = b->v.z;
     cui_push_clip(ui, cui__rect_inset(r, 1));   /* the node's own clip starts after this paint */
-    if (b->grid) cui__nc_paint_grid(ui, &b->v, r);
+    if (b->grid) cui__nc_paint_grid(ui, &pv, r);
     /* links, under the nodes */
     float th = cui__ne_wire_thickness(z);
     for (int i = 0; i < b->link_n; i++) {
@@ -466,7 +477,7 @@ static void cui__paint_ne_canvas(cui_ctx *ui, cui_node *n, void *data) {
         if (!pa || !pd) continue;
         bool sel = st->link_selected && st->sel_link == l->id;
         cui_color c = sel ? cui__ne_accent(ui) : cui_alpha(cui__ne_type_color(ui, pa->type), 0.85f);
-        cui__ne_draw_wire(ui, cui__nc_screen(&b->v, pa->x, pa->y), cui__nc_screen(&b->v, pd->x, pd->y), z, sel ? th + 0.5f : th, c);
+        cui__ne_draw_wire(ui, cui__nc_screen(&pv, pa->x, pa->y), cui__nc_screen(&pv, pd->x, pd->y), z, sel ? th + 0.5f : th, c);
     }
     cui_pop_clip(ui);
 }
@@ -477,25 +488,26 @@ static void cui__paint_ne_overlay(cui_ctx *ui, cui_node *n, void *data) {
     cui__ne_state *st = b->st;
     float z = b->v.z;
     cui_rect r = ui->nodes[b->editor_node].rect;
+    cui__nc_view pv = cui__nc_paint_view(&b->v, r);
     cui_color acc = cui__ne_accent(ui);
     if (st->mode == NE_WIRE) {
         const cui__ne_pin *src = cui__ne_find_pin(b->pins, b->pin_n, st->wire_pin);
         if (src) {
-            cui_vec2 a = cui__nc_screen(&b->v, src->x, src->y), m = { ui->mx, ui->my };
+            cui_vec2 a = cui__nc_screen(&pv, src->x, src->y), m = { ui->mx, ui->my };
             const cui__ne_pin *tp = st->has_target ? cui__ne_find_pin(b->pins, b->pin_n, st->target_pin) : NULL;
-            if (tp) m = cui__nc_screen(&b->v, tp->x, tp->y);
+            if (tp) m = cui__nc_screen(&pv, tp->x, tp->y);
             if (src->kind == NE_OUT) cui__ne_draw_wire(ui, a, m, z, cui__ne_wire_thickness(z), acc);
             else cui__ne_draw_wire(ui, m, a, z, cui__ne_wire_thickness(z), acc);
             if (!tp) cui_draw_circle(ui, m, CUI_MAX(2.5f, 3.0f * z), acc);
         }
     }
-    if (st->mode == NE_MARQUEE) cui__nc_paint_marquee(ui, &b->v, st->mq_x0, st->mq_y0, st->mq_x1, st->mq_y1, acc);
+    if (st->mode == NE_MARQUEE) cui__nc_paint_marquee(ui, &pv, st->mq_x0, st->mq_y0, st->mq_x1, st->mq_y1, acc);
     if (b->bg_focus) {
         float rad = ui->theme.radius_panel;
         cui_draw_rect_border(ui, cui__rect_inset(r, 1), CUI_CORNERS(rad - 1), cui__rgba(0, 0, 0, 0), CUI_C(ui, FOCUS_RING), 2);
     }
     st->mm.valid = false;
-    if (b->minimap && b->node_n > 0) cui__nc_paint_minimap(ui, &b->v, r, b->nodes, b->node_n, &st->sel, acc, &st->mm);
+    if (b->minimap && b->node_n > 0) cui__nc_paint_minimap(ui, &pv, r, b->nodes, b->node_n, &st->sel, acc, &st->mm);
     (void)n;
 }
 
@@ -1360,16 +1372,6 @@ static float cui__bd_snap_high(float v, float step, float least) {
     return s >= least ? s : ceilf(least / step) * step;
 }
 
-/* The view as painted: this frame's canvas rectangle, panned as it was built. The cards are placed
- * by their offset in the canvas, so when the board moved since the last frame the lines, the grid
- * and the marquee follow them this way rather than last frame's rectangle. */
-static cui__nc_view cui__bd_paint_view(const cui__nc_view *v, cui_rect r) {
-    cui__nc_view p = *v;
-    p.ox = r.x + (v->ox - v->r.x); p.oy = r.y + (v->oy - v->r.y);
-    p.r = r;
-    return p;
-}
-
 /* where the ray from the centre c along (dx, dy) leaves the rectangle r */
 static cui_vec2 cui__bd_exit(cui_rect r, cui_vec2 c, float dx, float dy) {
     float tx = dx != 0 ? r.w * 0.5f / fabsf(dx) : 1e9f, ty = dy != 0 ? r.h * 0.5f / fabsf(dy) : 1e9f;
@@ -1482,47 +1484,6 @@ static int cui__bd_trim(const cui_vec2 *p, int n, float a, float b, cui_vec2 *ou
     return m;
 }
 
-/* Dashes (or dots) along the polyline, spaced by length along it. It walks the line once; a
- * stretch out of `clip` (the board on the screen) is skipped to its last pattern start, so a long
- * patterned line mostly off screen costs about what its visible part does. The pattern counts
- * from the line's start, so it does not shift as the view pans. */
-static void cui__bd_dashes(cui_ctx *ui, const cui_vec2 *p, int n, float th, cui_color c, cui_board_dash dash, cui_rect clip) {
-    bool dots = dash == CUI_BOARD_DOTTED;
-    float on = dots ? 0 : th * 3.0f + 3.0f, period = on + (dots ? th * 2.2f + 2.5f : th * 2.0f + 2.5f);
-    float reach = dots ? th * 0.7f + 0.3f : th;   /* how far a piece paints past its centre line */
-    cui_rect seen = { clip.x - reach, clip.y - reach, clip.w + 2 * reach, clip.h + 2 * reach };
-    float at[CUI__BD_LINE_PTS];                   /* length along the line at each point */
-    float total = 0;
-    for (int k = 0; k < n; k++) { at[k] = total; if (k + 1 < n) total += hypotf(p[k + 1].x - p[k].x, p[k + 1].y - p[k].y); }
-    cui_vec2 run[CUI__BD_LINE_PTS + 2];
-    int k = 0;
-    for (float t = 0; t < total; t += period) {
-        while (k + 2 < n && at[k + 1] <= t) k++;
-        cui_vec2 a = p[k], b = p[k + 1];
-        bool visible = CUI_MIN(a.x, b.x) <= seen.x + seen.w && CUI_MAX(a.x, b.x) >= seen.x &&
-                       CUI_MIN(a.y, b.y) <= seen.y + seen.h && CUI_MAX(a.y, b.y) >= seen.y;
-        if (!visible) {
-            /* out of sight: on to the last start whose piece still reaches past this stretch */
-            float skip = floorf((at[k + 1] - on - t) / period);
-            if (skip >= 2) { t += (skip - 1) * period; continue; }
-        }
-        float sl = at[k + 1] - at[k], u = sl > 0 ? (t - at[k]) / sl : 0;
-        cui_vec2 q = { a.x + (b.x - a.x) * u, a.y + (b.y - a.y) * u };
-        if (dots) { if (cui__rect_contains(seen, q.x, q.y)) cui_draw_circle(ui, q, th * 0.7f + 0.3f, c); continue; }
-        /* a dash from t to t + on, round the corners it passes */
-        float end = CUI_MIN(t + on, total);
-        int m = 0, j = k;
-        run[m++] = q;
-        while (j + 2 < n && at[j + 1] < end) { run[m++] = p[j + 1]; j++; }
-        float sj = at[j + 1] - at[j], w = sj > 0 ? (end - at[j]) / sj : 1;
-        cui_vec2 e = { p[j].x + (p[j + 1].x - p[j].x) * w, p[j].y + (p[j + 1].y - p[j].y) * w };
-        run[m++] = e;
-        float x0 = 1e30f, y0 = 1e30f, x1 = -1e30f, y1 = -1e30f;
-        for (int i = 0; i < m; i++) { x0 = CUI_MIN(x0, run[i].x); y0 = CUI_MIN(y0, run[i].y); x1 = CUI_MAX(x1, run[i].x); y1 = CUI_MAX(y1, run[i].y); }
-        if (x1 >= seen.x && x0 <= seen.x + seen.w && y1 >= seen.y && y0 <= seen.y + seen.h) cui_draw_polyline(ui, run, m, th, c, false);
-    }
-}
-
 /* an arrowhead with its tip at the polyline's end (back: at its start), pointing out of the line */
 static void cui__bd_arrow(cui_ctx *ui, const cui_vec2 *p, int n, float s, cui_color c, bool at_start) {
     cui_vec2 tip = at_start ? p[0] : p[n - 1], from = cui__bd_along(p, n, s, !at_start);
@@ -1544,7 +1505,7 @@ static void cui__bd_stroke(cui_ctx *ui, const cui_vec2 *p, int n, float th, cui_
     if (a > 0 || b > 0) { m = cui__bd_trim(p, n, a, b, body); q = body; }
     if (m >= 2) {
         if (l->dash == CUI_BOARD_SOLID) cui_draw_polyline(ui, q, m, th, c, false);
-        else cui__bd_dashes(ui, q, m, th, c, l->dash, clip);
+        else cui__draw_dashes(ui, q, m, th, c, l->dash == CUI_BOARD_DOTTED, clip, NULL);
     }
     float dot = th * 1.2f + 1.8f;
     if (l->start_cap == CUI_BOARD_CAP_ARROW) cui__bd_arrow(ui, p, n, s, c, true);
@@ -1720,7 +1681,7 @@ static void cui__paint_bd_canvas(cui_ctx *ui, cui_node *n, void *data) {
     cui__bd_build *b = data;
     cui__bd_state *st = b->st;
     cui_rect r = n->rect;
-    cui__nc_view pv = cui__bd_paint_view(&b->v, r);
+    cui__nc_view pv = cui__nc_paint_view(&b->v, r);
     if (!b->disabled) cui__nc_paint_wheel_hit(ui, cui__bd_scroll_id(b->id), r);
     cui_push_clip(ui, cui__rect_inset(r, 1));   /* the node's own clip starts after this paint */
     if (b->grid) cui__nc_paint_grid(ui, &pv, r);
@@ -1747,7 +1708,7 @@ static void cui__paint_bd_overlay(cui_ctx *ui, cui_node *n, void *data) {
     cui__bd_build *b = data;
     cui__bd_state *st = b->st;
     cui_rect r = ui->nodes[b->canvas].rect;
-    cui__nc_view pv = cui__bd_paint_view(&b->v, r);
+    cui__nc_view pv = cui__nc_paint_view(&b->v, r);
     cui_color acc = cui__emphasis(ui);
     if (st->mode == BD_MARQUEE) cui__nc_paint_marquee(ui, &pv, st->mq_x0, st->mq_y0, st->mq_x1, st->mq_y1, acc);
     if (st->mode == BD_LINK) cui__bd_paint_pull(ui, b, &pv, acc);

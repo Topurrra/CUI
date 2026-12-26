@@ -78,7 +78,7 @@ static bool cui__check_item(cui_ctx *ui, const char *label, const char *icon, bo
     ui->nodes[t].line_height = 1.3f;
     ui->nodes[t].w = CUI_FILL;
     cui__close(ui);
-    bool toggle = r.clicked || (hl && (cui_key_pressed(ui, CUI_KEY_ENTER) || cui_key_pressed(ui, CUI_KEY_SPACE)));
+    bool toggle = r.clicked || (hl && (cui_key_pressed(ui, CUI_KEY_ENTER) || cui_shortcut(ui, 0, CUI_KEY_SPACE)));
     return toggle;
 }
 
@@ -167,17 +167,24 @@ bool cui_multi_select_ex(cui_ctx *ui, const char *id_str, const char *const *ite
     if (col >= 0) cui__close(ui);
     ui->last_id = id;
     if (cui__popup_begin(ui, pid, id, CUI_PLACE_BOTTOM_START, 0, 6, 0, true)) {
+        bool filtered = false;
         if (o->searchable) {
             cui_input_opts io;
             memset(&io, 0, sizeof io);
             io.placeholder = "Search";
             io.size = CUI_SIZE_SM;
             cui_id sid = cui_make_id(ui, "#q");
-            if (p && p->opened_frame == ui->frame - 1) ui->focus = sid;
+            /* A later control may already own the next text input. */
+            if (p && p->opened_frame == ui->frame - 1 && !cui_is_disabled(ui) &&
+                ui->focus == id && !ui->focus_next_request) ui->focus = sid;
             int box = cui__node_new(ui, 0);
             ui->nodes[box].pad[0] = 2; ui->nodes[box].pad[2] = 4;
             cui__open(ui, box);
-            cui__text_field(ui, sid, st->query, sizeof st->query, &io, false, 0, CUI_ICON_SEARCH);
+            int edit = cui__text_field(ui, sid, st->query, sizeof st->query, &io, false, 0, CUI_ICON_SEARCH);
+            filtered = (edit & CUI_CHANGED) != 0;
+            /* Leave modified Space available to application shortcuts. */
+            if (ui->focus == sid && !cui_is_disabled(ui) && cui_shortcut(ui, 0, CUI_KEY_SPACE))
+                ui->kpressed[CUI_KEY_SPACE] = 0;
             cui__close(ui);
         }
         /* header: how many are chosen, and a way to clear them */
@@ -193,7 +200,10 @@ bool cui_multi_select_ex(cui_ctx *ui, const char *id_str, const char *const *ite
         memset(&co, 0, sizeof co);
         co.size = CUI_SIZE_SM; co.variant = CUI_BUTTON_GHOST;
         bool all = n_sel == count;
-        if (cui_button_ex(ui, all ? "Clear##ms" : "Select all##ms", &co)) {
+        /* Fading controls still draw even when the disabled stack cannot hold the exit scope. */
+        bool interactive = p && p->open && !cui_is_disabled(ui);
+        bool header_click = cui_button_ex(ui, all ? "Clear##ms" : "Select all##ms", &co);
+        if (header_click && interactive) {
             for (int k = 0; k < count; k++) selected[k] = !all;
             changed = true;
         }
@@ -210,10 +220,19 @@ bool cui_multi_select_ex(cui_ctx *ui, const char *id_str, const char *const *ite
         for (int k = 0; k < count; k++) {
             if (o->searchable && !cui__contains_nocase(items[k], st->query)) continue;
             cui_push_id_int(ui, k);
-            if (cui__check_item(ui, items[k], o->icons ? o->icons[k] : NULL, selected[k], index, nav)) { selected[k] = !selected[k]; changed = true; }
+            bool toggle = cui__check_item(ui, items[k], o->icons ? o->icons[k] : NULL, selected[k], index, nav);
+            if (toggle && interactive) {
+                selected[k] = !selected[k];
+                changed = true;
+            }
             cui_pop_id(ui);
             index++;
             visible++;
+        }
+        /* Keep a valid keyboard choice, otherwise let Enter select the first match. */
+        if (filtered && (nav->highlight < 0 || nav->highlight >= visible)) {
+            nav->highlight = visible ? 0 : -1;
+            nav->keyboard = true;
         }
         if (visible == 0) {
             int e = cui__node_new(ui, 0);
@@ -436,13 +455,16 @@ typedef struct { float hover; int preset; } cui__drp_state;
 
 static void cui__fmt_range(cui_ctx *ui, char *out, size_t cap, cui_date_range r) {
     if (!r.start.year) { out[0] = 0; return; }
-    const char *m0 = cui__month_short(ui, r.start.month - 1);
-    if (!r.end.year) { snprintf(out, cap, "%s %d, %d", m0, r.start.day, r.start.year); return; }
-    const char *m1 = cui__month_short(ui, r.end.month - 1);
-    if (r.start.year == r.end.year)
-        snprintf(out, cap, "%s %d \xe2\x80\x93 %s %d, %d", m0, r.start.day, m1, r.end.day, r.end.year);
-    else
-        snprintf(out, cap, "%s %d, %d \xe2\x80\x93 %s %d, %d", m0, r.start.day, r.start.year, m1, r.end.day, r.end.year);
+    if (!r.end.year) { snprintf(out, cap, "%s", cui__date_mdy(ui, r.start.month - 1, r.start.day, r.start.year)); return; }
+    if (r.start.year == r.end.year) {
+        const char *a = cui__date_md(ui, r.start.month - 1, r.start.day);
+        const char *b = cui__date_mdy(ui, r.end.month - 1, r.end.day, r.end.year);
+        snprintf(out, cap, "%s \xe2\x80\x93 %s", a, b);
+    } else {
+        const char *a = cui__date_mdy(ui, r.start.month - 1, r.start.day, r.start.year);
+        const char *b = cui__date_mdy(ui, r.end.month - 1, r.end.day, r.end.year);
+        snprintf(out, cap, "%s \xe2\x80\x93 %s", a, b);
+    }
 }
 
 /* The preset ranges, as menu items in the current container. */

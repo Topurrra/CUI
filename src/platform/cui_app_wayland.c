@@ -13,11 +13,13 @@
  * the window, a window title drawn in the built-in title bar, and placing the window (Wayland
  * has no window positions). Built with -DCUI_PLATFORM=wayland, instead of the X11 backend. */
 #include "cui_platform.h"
+#include "cui_wake_pipe.h"
 
 #include <wayland-client.h>
 #include <wayland-cursor.h>
 #include <wayland-egl.h>
 #include <xkbcommon/xkbcommon.h>
+#include "cui_wayland_keymap.h"
 #include "xdg-shell-client-protocol.h"
 #include "viewporter-client-protocol.h"
 #include "fractional-scale-v1-client-protocol.h"
@@ -101,6 +103,7 @@ typedef struct cui__wl_output {
 typedef struct cui__wl {
     cui_app *app;
     struct wl_display *dpy;
+    int wake[2];
     struct wl_registry *registry;
     struct wl_compositor *compositor;
     uint32_t compositor_version;
@@ -139,6 +142,7 @@ typedef struct cui__wl {
     int pending_w, pending_h;       /* xdg_toplevel.configure, until xdg_surface.configure */
     bool pending_maximized, pending_fullscreen, pending_tiled, pending_activated;
     bool configured, maximized, fullscreen, tiled, minimized;
+    bool under_maximized;           /* fullscreen: the window goes back to maximized */
     bool server_decoration;         /* the compositor draws the title bar */
     unsigned events;                /* counts the compositor's events that are news for the app (cui__wl_pump) */
 
@@ -173,6 +177,7 @@ typedef struct cui__wl {
     struct xkb_context *xkb;
     struct xkb_keymap *keymap;
     struct xkb_state *xkb_state;
+    cui__wl_keymap_cache keymap_cache;
     int mods;
     int repeat_rate, repeat_delay_ms;
     uint32_t repeat_key;            /* evdev code + 8; 0: none held */
@@ -505,6 +510,7 @@ static void cui__wl_toggle_maximized(cui__wl *w) {
     else xdg_toplevel_set_maximized(w->toplevel);
 }
 
+/** Handle pointer buttons on the client-side title bar and resize borders. */
 static void cui__wl_decoration_button(cui__wl *w, uint32_t serial, uint32_t button, bool down) {
     if (w->over == CUI__WL_OVER_BORDER) {
         if (down && button == 0x110) xdg_toplevel_resize(w->toplevel, w->seat, serial, cui__wl_border_edge(w));
@@ -526,7 +532,7 @@ static void cui__wl_decoration_button(cui__wl *w, uint32_t serial, uint32_t butt
         return;
     }
     if (over && over == w->bar_pressed) {
-        if (over == 1) w->app->running = false;
+        if (over == 1) cui__app_request_close(w->app);
         else if (over == 2) cui__wl_toggle_maximized(w);
         else xdg_toplevel_set_minimized(w->toplevel);
     }
@@ -677,19 +683,14 @@ static cui_key cui__wl_key(xkb_keysym_t ks) {
 
 static void cui__wl_keyboard_keymap(void *data, struct wl_keyboard *k, uint32_t format, int32_t fd, uint32_t size) {
     cui__wl *w = data;
-    w->events++;
     (void)k;
-    if (format == WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 && w->xkb) {
+    if (format == WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 && w->xkb && size > 0) {
         char *text = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0);
         if (text != MAP_FAILED) {
-            struct xkb_keymap *keymap = xkb_keymap_new_from_buffer(w->xkb, text, strnlen(text, size), XKB_KEYMAP_FORMAT_TEXT_V1, XKB_KEYMAP_COMPILE_NO_FLAGS);
+            size_t len = strnlen(text, size);
+            bool changed = cui__wl_keymap_apply(&w->keymap_cache, w->xkb, &w->keymap, &w->xkb_state, &w->repeat_key, text, len);
             munmap(text, size);
-            if (keymap) {
-                if (w->xkb_state) xkb_state_unref(w->xkb_state);
-                if (w->keymap) xkb_keymap_unref(w->keymap);
-                w->keymap = keymap;
-                w->xkb_state = xkb_state_new(keymap);
-            }
+            if (changed && w->shown) w->events++;
         }
     }
     close(fd);
@@ -772,7 +773,6 @@ static void cui__wl_keyboard_key(void *data, struct wl_keyboard *k, uint32_t ser
 
 static void cui__wl_keyboard_modifiers(void *data, struct wl_keyboard *k, uint32_t serial, uint32_t depressed, uint32_t latched, uint32_t locked, uint32_t group) {
     cui__wl *w = data;
-    w->events++;
     (void)k; (void)serial;
     if (!w->xkb_state) return;
     xkb_state_update_mask(w->xkb_state, depressed, latched, locked, 0, 0, group);
@@ -782,6 +782,7 @@ static void cui__wl_keyboard_modifiers(void *data, struct wl_keyboard *k, uint32
     if (xkb_state_mod_name_is_active(w->xkb_state, XKB_MOD_NAME_ALT, XKB_STATE_MODS_EFFECTIVE) > 0) mods |= CUI_MOD_ALT;
     if (xkb_state_mod_name_is_active(w->xkb_state, XKB_MOD_NAME_LOGO, XKB_STATE_MODS_EFFECTIVE) > 0) mods |= CUI_MOD_SUPER;
     if (mods == w->mods) return;
+    w->events++;
     bool more = (mods & ~w->mods) != 0;
     w->mods = mods;
     cui_input_key(w->app->ui, CUI_KEY_NONE, more, mods);   /* a modifier on its own, as the X11 backend reports it */
@@ -1105,18 +1106,38 @@ static void cui__wl_toplevel_configure(void *data, struct xdg_toplevel *t, int32
     }
 }
 
+/** Forward the compositor's close request to the app. */
 static void cui__wl_toplevel_close(void *data, struct xdg_toplevel *t) {
     cui__wl *w = data;
     w->events++;
     (void)t;
-    w->app->running = false;
+    cui__app_request_close(w->app);
 }
 
 static const struct xdg_toplevel_listener cui__wl_toplevel_listener = { cui__wl_toplevel_configure, cui__wl_toplevel_close };
 
+/* The smallest and largest size the compositor may give the window, title bar included. A
+ * fullscreen window has none: it takes its display's size. */
+static void cui__wl_bounds(cui__wl *w) {
+    const cui_app_desc *d = &w->app->desc;
+    int bar = cui__wl_bar_height(w);
+    if (w->fullscreen) {
+        xdg_toplevel_set_min_size(w->toplevel, 0, 0);
+        xdg_toplevel_set_max_size(w->toplevel, 0, 0);
+    } else if (d->fixed_size) {
+        xdg_toplevel_set_min_size(w->toplevel, w->width, w->height + bar);
+        xdg_toplevel_set_max_size(w->toplevel, w->width, w->height + bar);
+    } else {
+        xdg_toplevel_set_min_size(w->toplevel, d->min_width, d->min_height + bar);
+    }
+}
+
 static void cui__wl_xdg_surface_configure(void *data, struct xdg_surface *xs, uint32_t serial) {
     cui__wl *w = data;
     w->events++;
+    bool fullscreen_changed = w->fullscreen != w->pending_fullscreen;
+    /* some compositors leave out the maximized state while a window is fullscreen */
+    if (w->pending_fullscreen && fullscreen_changed) w->under_maximized = w->maximized || w->pending_maximized;
     w->maximized = w->pending_maximized; w->fullscreen = w->pending_fullscreen; w->tiled = w->pending_tiled;
     /* a compositor configures a window as it minimizes it too (it is no longer the active one):
      * the window is back when it is the active one again */
@@ -1129,6 +1150,7 @@ static void cui__wl_xdg_surface_configure(void *data, struct xdg_surface *xs, ui
     if (w->pending_h > 0) w->height = w->pending_h - bar > 1 ? w->pending_h - bar : 1;
     else if (normal) w->height = w->normal_h;
     if (normal) { w->normal_w = w->width; w->normal_h = w->height; }
+    if (fullscreen_changed && w->configured) cui__wl_bounds(w);
     xdg_surface_ack_configure(xs, serial);
     cui__wl_apply(w);
     w->configured = true;
@@ -1138,18 +1160,6 @@ static void cui__wl_xdg_surface_configure(void *data, struct xdg_surface *xs, ui
 }
 
 static const struct xdg_surface_listener cui__wl_xdg_surface_listener = { cui__wl_xdg_surface_configure };
-
-/* The smallest and largest size the compositor may give the window, title bar included. */
-static void cui__wl_bounds(cui__wl *w) {
-    const cui_app_desc *d = &w->app->desc;
-    int bar = cui__wl_bar_height(w);
-    if (d->fixed_size) {
-        xdg_toplevel_set_min_size(w->toplevel, w->width, w->height + bar);
-        xdg_toplevel_set_max_size(w->toplevel, w->width, w->height + bar);
-    } else {
-        xdg_toplevel_set_min_size(w->toplevel, d->min_width, d->min_height + bar);
-    }
-}
 
 static void cui__wl_decoration_configure(void *data, struct zxdg_toplevel_decoration_v1 *d, uint32_t mode) {
     cui__wl *w = data;
@@ -1205,15 +1215,20 @@ static bool cui__wl_pump(cui__wl *w, double timeout, bool for_frame) {
             if (until < 0) until = 0;
             if (ms < 0 || until < ms) ms = until;
         }
-        struct pollfd pfd = { wl_display_get_fd(w->dpy), (short)(POLLIN | (unsent ? POLLOUT : 0)), 0 };
-        int ready = poll(&pfd, 1, ms);
-        if (ready > 0 && (pfd.revents & POLLIN)) {
+        struct pollfd fds[] = {
+            { wl_display_get_fd(w->dpy), (short)(POLLIN | (unsent ? POLLOUT : 0)), 0 },
+            { for_frame ? -1 : w->wake[0], POLLIN, 0 },
+        };
+        int ready = poll(fds, 2, ms);
+        if (ready > 0 && (fds[0].revents & POLLIN)) {
             if (wl_display_read_events(w->dpy) < 0) return false;
         } else {
             wl_display_cancel_read(w->dpy);
-            if (ready > 0 && (pfd.revents & (POLLERR | POLLHUP))) return false;
+            if (ready > 0 && (fds[0].revents & (POLLERR | POLLHUP))) return false;
         }
         if (wl_display_dispatch_pending(w->dpy) < 0) return false;
+        bool woke = ready > 0 && (fds[1].revents & POLLIN);
+        if (woke) cui__wake_pipe_drain(w->wake);
         if (w->repeat_key && w->repeat_rate > 0 && cui__plat_now() >= w->repeat_at) {
             cui__wl_key_event(w, w->repeat_key, true);
             w->repeat_at += 1.0 / w->repeat_rate;
@@ -1221,9 +1236,11 @@ static bool cui__wl_pump(cui__wl *w, double timeout, bool for_frame) {
             w->events++;
         }
         news = for_frame ? !w->frame : w->events != events;
-        if (news || timeout == 0 || (timeout > 0 && cui__plat_now() - start >= timeout)) return true;
+        if (woke || news || timeout == 0 || (timeout > 0 && cui__plat_now() - start >= timeout)) return true;
     }
 }
+
+void cui__plat_wake(cui_app *app) { cui__wake_pipe_post(cui__wl_of(app)->wake); }
 
 void cui__plat_wait(cui_app *app, double timeout) {
     cui__wl *w = cui__wl_of(app);
@@ -1262,6 +1279,7 @@ static void cui__wl_destroy(cui__wl *w) {
     if (w->keyboard) wl_keyboard_destroy(w->keyboard);
     if (w->xkb_state) xkb_state_unref(w->xkb_state);
     if (w->keymap) xkb_keymap_unref(w->keymap);
+    cui__wl_keymap_cache_free(&w->keymap_cache);
     if (w->xkb) xkb_context_unref(w->xkb);
     for (int i = 0; i < w->output_count; i++) wl_output_destroy(w->outputs[i].output);
     if (w->seat) wl_seat_destroy(w->seat);
@@ -1275,6 +1293,7 @@ static void cui__wl_destroy(cui__wl *w) {
     if (w->compositor) wl_compositor_destroy(w->compositor);
     if (w->registry) wl_registry_destroy(w->registry);
     if (w->dpy) { wl_display_flush(w->dpy); wl_display_disconnect(w->dpy); }
+    cui__wake_pipe_close(w->wake);
     free(w->clip_owned);
     free(w->clip_read);
     free(w);
@@ -1287,6 +1306,7 @@ bool cui__plat_init(cui_app *app) {
     cui__wl_error[0] = 0;
     w->dpy = wl_display_connect(NULL);
     if (!w->dpy) { snprintf(cui__wl_error, sizeof cui__wl_error, "no compositor to connect to"); fprintf(stderr, "cui: wayland: %s\n", cui__wl_error); free(w); return false; }
+    if (!cui__wake_pipe_open(w->wake)) { wl_display_disconnect(w->dpy); free(w); return false; }
     w->xkb = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
     w->repeat_rate = 25; w->repeat_delay_ms = 400;
     w->registry = wl_display_get_registry(w->dpy);
@@ -1326,6 +1346,10 @@ bool cui__plat_init(cui_app *app) {
      * then (cui__wl_bounds), and again when the decoration or a fixed window's size changes. */
     const cui_window_placement *pl = app->desc.placement;
     if (pl && pl->state == CUI_WINDOW_MAXIMIZED) xdg_toplevel_set_maximized(w->toplevel);
+    if (app->desc.fullscreen) {
+        xdg_toplevel_set_fullscreen(w->toplevel, NULL);
+        w->maximized = pl && pl->state == CUI_WINDOW_MAXIMIZED;   /* what the first configure finds under it */
+    }
     if (w->seat && w->data_manager) {
         w->data_device = wl_data_device_manager_get_data_device(w->data_manager, w->seat);
         wl_data_device_add_listener(w->data_device, &cui__wl_device_listener, w);
@@ -1597,6 +1621,11 @@ void cui__plat_set_size(cui_app *app, int width, int height) {
 }
 
 void *cui__plat_native(cui_app *app) { return cui__wl_of(app)->surface; }
+void *cui__plat_native_display(cui_app *app) { return cui__wl_of(app)->dpy; }
+bool cui__plat_window_op(cui_app *app, int op) { (void)app; (void)op; return false; }   /* system title bar only */
+bool cui__plat_gl_begin_async(cui_app *app) { (void)app; return false; }
+bool cui__plat_gl_end_async(cui_app *app, bool wait, bool vsync, cui_gl_renderer **out) { (void)app; (void)wait; (void)vsync; *out = NULL; return true; }
+bool cui__plat_position(cui_app *app, int *x, int *y) { (void)app; (void)x; (void)y; return false; }
 
 cui_x11_window *cui__plat_x11_window(cui_app *app) {
     cui__wl *w = cui__wl_of(app);
@@ -1617,9 +1646,18 @@ void cui__plat_minimize(cui_app *app) {
 
 void cui__plat_restore(cui_app *app) {
     cui__wl *w = cui__wl_of(app);
-    if (w->maximized) xdg_toplevel_unset_maximized(w->toplevel);
+    if (w->maximized && !w->fullscreen) xdg_toplevel_unset_maximized(w->toplevel);
     w->minimized = false;   /* a client cannot bring its window back from the dock */
 }
+
+/* No output is named: the compositor takes the one the window is on. */
+void cui__plat_set_fullscreen(cui_app *app, bool on) {
+    cui__wl *w = cui__wl_of(app);
+    if (on) xdg_toplevel_set_fullscreen(w->toplevel, NULL);
+    else xdg_toplevel_unset_fullscreen(w->toplevel);
+}
+
+bool cui__plat_is_fullscreen(cui_app *app) { return cui__wl_of(app)->fullscreen; }
 
 cui_window_state cui__plat_window_state(cui_app *app) {
     cui__wl *w = cui__wl_of(app);
@@ -1633,6 +1671,6 @@ void cui__plat_placement(cui_app *app, cui_window_placement *out) {
     out->width = w->normal_w;
     out->height = w->normal_h;
     out->has_position = false;
-    out->state = w->maximized ? CUI_WINDOW_MAXIMIZED : CUI_WINDOW_NORMAL;
+    out->state = (w->fullscreen ? w->under_maximized : w->maximized) ? CUI_WINDOW_MAXIMIZED : CUI_WINDOW_NORMAL;
 }
 

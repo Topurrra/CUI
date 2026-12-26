@@ -680,7 +680,8 @@ void cui_donut_chart_ex(cui_ctx *ui, const char *id_str, const float *values, co
     for (int k = 0; k < count; k++) p->values[k] = values[k] > 0 ? values[k] : 0;
     p->count = count; p->intro = st->intro.x; p->total = total;
     p->format = o->format ? cui__frame_strdup(ui, o->format, -1) : NULL;
-    p->hover = st->hover_t > 0.01f ? st->hover : -1;
+    /* the segment fading out after the pointer left: none when the app's list no longer has it */
+    p->hover = st->hover_t > 0.01f && st->hover < count ? st->hover : -1;
     p->hover_t = st->hover_t;
     p->labels = NULL;
     if (labels) {
@@ -863,8 +864,9 @@ static void cui__pm_input(cui_ctx *ui, cui__pm_frame *f) {
         if (cui_key_pressed(ui, CUI_KEY_HOME)) st->key = 0;
         if (cui_key_pressed(ui, CUI_KEY_END)) st->key = f->count - 1;
         if (cui_key_pressed(ui, CUI_KEY_ESCAPE)) st->key = -1;
-        st->key = CUI_MIN(st->key, f->count - 1);
     }
+    /* the app's list can get shorter than the part chosen, also while it is empty or a popup has the keys */
+    st->key = CUI_MIN(st->key, f->count - 1);
     f->shown = hover >= 0 ? hover : st->key;
     cui__tween(ui, &st->dim, f->shown >= 0 ? 1.0f : 0.0f, CUI__T_HOVER);
     if (f->shown >= 0) st->shown = f->shown;
