@@ -29,7 +29,13 @@ set(CUI_PLATFORM "auto" CACHE STRING "Window backend: auto, win32, cocoa, x11, w
 set_property(CACHE CUI_PLATFORM PROPERTY STRINGS auto win32 cocoa x11 wayland sdl2 sdl3 glfw android ios)
 
 if(NOT CMAKE_C_STANDARD)
-    set(CMAKE_C_STANDARD 99)
+    # Standalone Windows builds follow JNE. Embedders keep their chosen dialect.
+    if(CUI_IS_TOP_LEVEL AND WIN32 AND CMAKE_C_COMPILER_ID STREQUAL "GNU" AND
+       CMAKE_C_COMPILER_VERSION VERSION_GREATER_EQUAL 14 AND CMAKE_VERSION VERSION_GREATER_EQUAL 3.21)
+        set(CMAKE_C_STANDARD 23)
+    else()
+        set(CMAKE_C_STANDARD 99)
+    endif()
     set(CMAKE_C_STANDARD_REQUIRED ON)
 endif()
 
