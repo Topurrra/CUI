@@ -50,6 +50,7 @@ typedef struct cui__d3d12_later { IUnknown *obj; uint64_t fence; int slot; } cui
 typedef HRESULT (WINAPI *cui__dxgi_factory_fn)(UINT, REFIID, void **);
 
 struct cui_gpu_renderer {
+    struct cui__d3d12_job *boot;
     HMODULE dxgi_lib, device_lib, compiler_lib;
     pD3DCompile compile;
     PFN_D3D12_SERIALIZE_ROOT_SIGNATURE serialize;
@@ -584,8 +585,11 @@ static bool cui__d3d12_swapchain(cui_gpu_renderer *r) {
     return WaitForSingleObject(r->waitable, 1000) == WAIT_OBJECT_0;
 }
 
+static void cui__d3d12_stop(struct cui__d3d12_job *j);
+
 void cui_gpu_destroy(cui_gpu_renderer *r) {
     if (!r) return;
+    if (r->boot) { cui__d3d12_stop(r->boot); r->boot = NULL; }
     for (int i = 0; i < CUI__T12_BUFFERS; ++i) free(r->history[i].bytes);
     if (r->queue && r->fence) cui__d3d12_idle(r);
     /* Stopped on a device that is still there (before or during that idle): work may be running
@@ -652,20 +656,79 @@ cui_gpu_renderer *cui_gpu_create_d3d12_ex(void *window, bool vsync, bool low_lat
     return r;
 }
 
-/* The worker never creates a swapchain or sends synchronous window messages.
- * The window thread owns the HWND and joins this job before destroying it. */
+/* The first frame is already on screen before loading the driver. Keep device,
+ * swapchain and initial submissions on one thread: moving the queue sooner
+ * can leave a second driver allocation behind for the rest of the session. */
 typedef struct cui__d3d12_job {
-    HANDLE thread;
+    HANDLE thread, request, reply;
     HWND hwnd;
-    bool vsync, quick, retained;
+    bool vsync, quick, retained, ok, launched;
     cui_gpu_renderer *renderer;
+    cui_sw_renderer *sw;
+    const cui_draw_data *draw;
+    void *capture;
+    int frames, mark;
 } cui__d3d12_job;
+
+static bool cui__d3d12_render(cui_gpu_renderer *r, const cui_draw_data *dd, void *rgba);
 
 static DWORD WINAPI cui__d3d12_worker(void *arg) {
     cui__d3d12_job *j = arg;
-    j->renderer = cui__d3d12_prepare(j->hwnd, j->vsync, j->quick, j->retained, true);
+    cui_gpu_renderer *r = cui__d3d12_prepare(j->hwnd, j->vsync, j->quick, j->retained, true);
+    j->renderer = r;
+    SetEvent(j->reply);
     PostMessageW(j->hwnd, WM_NULL, 0, 0);
+    while (WaitForSingleObject(j->request, INFINITE) == WAIT_OBJECT_0) {
+        if (j->sw) {
+            cui_renderer_iface iface = cui_gpu_iface(r);
+            j->ok = cui__sw_move_textures(j->sw, &iface) && cui__d3d12_black(r) && cui__d3d12_swapchain(r);
+        } else if (j->draw) {
+            j->ok = cui__d3d12_render(r, j->draw, j->capture);
+        } else break;
+        SetEvent(j->reply);
+    }
     return 0;
+}
+
+/* A probe belongs to the caller, including during the initial submissions. */
+static void cui__d3d12_mark(cui_gpu_renderer *r, cui_probe_mark mark) {
+    if (!cui__probe_fn) return;
+    cui__d3d12_job *j = r->boot;
+    if (!j) { CUI__PROBE(mark); return; }
+    j->mark = (int)mark;
+    SetEvent(j->reply);
+    WaitForSingleObject(j->request, INFINITE);
+}
+
+/* DXGI can send synchronous window messages. Service those while waiting,
+ * without draining input or dispatching queued paint/resize events. Only
+ * one side accesses the borrowed frame or the renderer at any time. */
+static bool cui__d3d12_exchange(cui__d3d12_job *j) {
+    j->mark = -1;
+    SetEvent(j->request);
+    for (;;) {
+        DWORD w = MsgWaitForMultipleObjects(1, &j->reply, FALSE, INFINITE, QS_SENDMESSAGE);
+        if (w != WAIT_OBJECT_0) {
+            MSG msg;
+            PeekMessageW(&msg, NULL, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+            continue;
+        }
+        if (j->mark < 0) return j->ok;
+        CUI__PROBE((cui_probe_mark)j->mark);
+        j->mark = -1;
+        SetEvent(j->request);
+    }
+}
+
+static void cui__d3d12_stop(cui__d3d12_job *j) {
+    if (j->thread) {
+        SetEvent(j->request);
+        WaitForSingleObject(j->thread, INFINITE);
+        CloseHandle(j->thread);
+    }
+    if (j->reply) CloseHandle(j->reply);
+    if (j->request) CloseHandle(j->request);
+    free(j);
 }
 
 void *cui__d3d12_begin(void *window, bool vsync, bool quick, bool retained) {
@@ -675,29 +738,41 @@ void *cui__d3d12_begin(void *window, bool vsync, bool quick, bool retained) {
     j->vsync = vsync;
     j->quick = quick;
     j->retained = retained;
-    j->thread = CreateThread(NULL, 0, cui__d3d12_worker, j, 0, NULL);
-    if (!j->thread) { free(j); return NULL; }
     return j;
 }
 
-/* Passing no software renderer cancels the handoff on close. Publish the
- * GPU only if the whole texture table and the window surface are ready. */
+void cui__d3d12_launch(void *job) {
+    cui__d3d12_job *j = job;
+    j->launched = true;
+    j->request = CreateEventW(NULL, FALSE, FALSE, NULL);
+    j->reply = CreateEventW(NULL, FALSE, FALSE, NULL);
+    if (j->request && j->reply)
+        j->thread = CreateThread(NULL, 0, cui__d3d12_worker, j, 0, NULL);
+}
+
+/* No worker before first presentation, or after launch failure. On close
+ * join before reading its result. Never publish a partial texture table. */
 bool cui__d3d12_end(void *job, cui_sw_renderer *sw, cui_gpu_renderer **out) {
     cui__d3d12_job *j = job;
-    if (WaitForSingleObject(j->thread, sw ? 0 : INFINITE) != WAIT_OBJECT_0) return false;
-    CloseHandle(j->thread);
+    if (!j->launched && sw) return false;
+    if (j->thread && WaitForSingleObject(j->reply, sw ? 0 : INFINITE) != WAIT_OBJECT_0) return false;
     cui_gpu_renderer *r = j->renderer;
-    free(j);
     if (r && sw) {
-        cui_renderer_iface iface = cui_gpu_iface(r);
-        if (cui__sw_move_textures(sw, &iface) && cui__d3d12_black(r) && cui__d3d12_swapchain(r)) {
+        j->sw = sw;
+        bool ok = cui__d3d12_exchange(j);
+        j->sw = NULL;
+        if (ok) {
+            r->boot = j;
             *out = r;
             return true;
         }
     }
+    cui__d3d12_stop(j);
     cui_gpu_destroy(r);
     return true;
 }
+
+bool cui__d3d12_warming(cui_gpu_renderer *r) { return r->boot != NULL; }
 
 cui_renderer_iface cui_gpu_iface(cui_gpu_renderer *r) {
     cui_renderer_iface i;
@@ -844,9 +919,9 @@ static void cui__d3d12_present(cui_gpu_renderer *r) {
     cui__d3d12_submit(r);
     if (r->lost) return;   /* (the frame was not submitted: there is nothing to present) */
     bool tear = !r->vsync && r->tearing;
-    CUI__PROBE(CUI_PROBE_PRESENT);
+    cui__d3d12_mark(r, CUI_PROBE_PRESENT);
     HRESULT shown = r->swapchain->lpVtbl->Present(r->swapchain, r->vsync ? 1 : 0, tear ? DXGI_PRESENT_ALLOW_TEARING : 0);
-    if (cui__probe_status && shown == DXGI_STATUS_OCCLUDED) CUI__PROBE(CUI_PROBE_GPU_OCCLUDED);
+    if (cui__probe_status && shown == DXGI_STATUS_OCCLUDED) cui__d3d12_mark(r, CUI_PROBE_GPU_OCCLUDED);
     if (shown != S_OK) cui__d3d12_invalidate(r);
     if (shown == DXGI_ERROR_DEVICE_REMOVED || shown == DXGI_ERROR_DEVICE_RESET) cui__d3d12_lose(r);
     /* so that idle waits for the present too (a resize releases the back buffers) */
@@ -888,17 +963,32 @@ static bool cui__d3d12_render(cui_gpu_renderer *r, const cui_draw_data *dd, void
     bool ok = cui__d3d12_read_back(r, &f, dd, rgba) && drawn && !r->lost;   /* (a capture of a frame that was not drawn, or not finished, is none) */
     /* wait until the swapchain can take another frame */
     if (!r->lost) {
-        if (cui__probe_wait) CUI__PROBE(CUI_PROBE_GPU_WAIT);
+        if (cui__probe_wait) cui__d3d12_mark(r, CUI_PROBE_GPU_WAIT);
         DWORD wait = WaitForSingleObject(r->waitable, 1000);
-        if (cui__probe_wait) CUI__PROBE(CUI_PROBE_GPU_READY);
+        if (cui__probe_wait) cui__d3d12_mark(r, CUI_PROBE_GPU_READY);
         if (cui__probe_status && wait != WAIT_OBJECT_0)
-            CUI__PROBE(wait == WAIT_TIMEOUT ? CUI_PROBE_GPU_TIMEOUT : CUI_PROBE_GPU_WAIT_FAILED);
+            cui__d3d12_mark(r, wait == WAIT_TIMEOUT ? CUI_PROBE_GPU_TIMEOUT : CUI_PROBE_GPU_WAIT_FAILED);
     }
     if (!r->lost && r->later_count) cui__d3d12_collect(r, false);   /* the window may now go idle */
     return ok;
 }
 
-void cui_gpu_render(cui_gpu_renderer *r, const cui_draw_data *dd) { cui__d3d12_render(r, dd, NULL); }
-bool cui_gpu_render_capture(cui_gpu_renderer *r, const cui_draw_data *dd, void *rgba) { return rgba && cui__d3d12_render(r, dd, rgba); }
+static bool cui__d3d12_frame_on_owner(cui_gpu_renderer *r, const cui_draw_data *dd, void *rgba) {
+    if (!r || !dd || !r->boot) return cui__d3d12_render(r, dd, rgba);
+    cui__d3d12_job *j = r->boot;
+    j->draw = dd;
+    j->capture = rgba;
+    bool ok = cui__d3d12_exchange(j);
+    j->draw = NULL;
+    j->capture = NULL;
+    if (!ok || ++j->frames >= 2) {
+        r->boot = NULL;
+        cui__d3d12_stop(j);
+    }
+    return ok;
+}
+
+void cui_gpu_render(cui_gpu_renderer *r, const cui_draw_data *dd) { cui__d3d12_frame_on_owner(r, dd, NULL); }
+bool cui_gpu_render_capture(cui_gpu_renderer *r, const cui_draw_data *dd, void *rgba) { return rgba && cui__d3d12_frame_on_owner(r, dd, rgba); }
 
 #endif

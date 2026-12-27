@@ -89,7 +89,11 @@ static void cui__app_drop_gl_start(cui_app *app) {
  * halfway through. On allocation or device failure the software copy stays. */
 static void cui__app_take_gpu(cui_app *app, bool close) {
 #if defined(CUI_D3D12) && defined(_WIN32)
-    if (!app->gpu_start || !cui__d3d12_end(app->gpu_start, close ? NULL : app->sw, &app->gpu)) return;
+    if (!app->gpu_start || app->gpu_exchange) return;
+    app->gpu_exchange = true;
+    bool ready = cui__d3d12_end(app->gpu_start, close ? NULL : app->sw, &app->gpu);
+    app->gpu_exchange = false;
+    if (!ready) return;
     app->gpu_start = NULL;
     if (!app->gpu) return;
     app->ui->renderer = cui_gpu_iface(app->gpu);
@@ -501,7 +505,14 @@ void cui__app_render(cui_app *app) {
         cui__plat_x11_window(app);   /* the renderer reads the window's size from it */
         if (!cui__plat_gpu_frame || cui__plat_gpu_frame(app, w, h))
 #endif
+#if defined(CUI_D3D12) && defined(_WIN32)
+        app->gpu_exchange = cui__d3d12_warming(app->gpu);
         cui_gpu_render(app->gpu, dd);
+        app->gpu_exchange = false;
+        if (cui__d3d12_warming(app->gpu)) cui_request_redraw(app->ui);
+#else
+        cui_gpu_render(app->gpu, dd);
+#endif
         app->force_present = false;
     } else
 #endif
@@ -550,6 +561,9 @@ void cui__app_render(cui_app *app) {
             app->presents_part++;
         }
     }
+#if defined(CUI_D3D12) && defined(_WIN32)
+    if (!app->presented_once && app->gpu_start) cui__d3d12_launch(app->gpu_start);
+#endif
     app->presented_once = true;
     app->last_present = cui__plat_now();
     CUI__PROBE(CUI_PROBE_DONE);
@@ -762,6 +776,7 @@ void cui_app_set_live_frame(cui_app *app, void (*frame)(cui_ctx *ui, void *user)
 
 void cui__app_live_frame(cui_app *app) {
     /* called by backends while the OS runs a modal resize loop */
+    if (app->gpu_exchange) return;
     if (!app->frame_cb || app->in_live_resize) {
         if (!app->in_frame) {
             const cui_draw_data *dd = cui_get_draw_data(app->ui);
@@ -799,7 +814,7 @@ int cui_app_run_with_backdrop(const cui_app_desc *desc, cui_window_backdrop back
 
 /** Renders a complete screenshot of the current UI. */
 bool cui_app_screenshot(cui_app *app, void *rgba, int width, int height) {
-    if (app->discard_frame) return false;
+    if (app->discard_frame || app->gpu_exchange) return false;
     const cui_draw_data *dd = cui_get_draw_data(app->ui);
     if (width < dd->width_px || height < dd->height_px || !rgba) return false;
 #if CUI__APP_GPU
@@ -812,7 +827,13 @@ bool cui_app_screenshot(cui_app *app, void *rgba, int width, int height) {
 #if defined(__linux__)
         cui__plat_x11_window(app);   /* the renderer reads the window's size from it */
 #endif
-        if (dd->width_px <= 0 || dd->height_px <= 0 || !cui_gpu_render_capture(app->gpu, dd, rgba)) return false;
+        if (dd->width_px <= 0 || dd->height_px <= 0) return false;
+#if defined(CUI_D3D12) && defined(_WIN32)
+        app->gpu_exchange = cui__d3d12_warming(app->gpu);
+#endif
+        bool captured = cui_gpu_render_capture(app->gpu, dd, rgba);
+        app->gpu_exchange = false;
+        if (!captured) return false;
         app->presented_once = true;
         app->last_present = cui__plat_now();
         return true;

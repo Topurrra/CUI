@@ -42,7 +42,9 @@ The local change to `third_party/stb_image.h` removes the two temporary filter r
 
 ### Direct3D 12 startup on Windows
 
-Set `async_gpu` on a normal GPU window to overlap device and pipeline creation with software rendering. The default, hidden windows, backdrop windows and screenshot captures use the synchronous path. A single worker prepares the device and posts a wakeup. Only the UI thread creates the swapchain. Closing a window joins its worker before releasing the window.
+Set `async_gpu` on a normal GPU window to overlap device and pipeline creation with software rendering. The default, hidden windows, backdrop windows and screenshot captures use the synchronous path. The first software frame is presented before the driver worker starts. For a normal deferred window, Win32 temporarily skips the DWM opening transition during the first `ShowWindow` and restores transitions immediately afterwards. This leaves system preferences and subsequent minimize, restore and maximize behaviour unchanged. Once the device is ready the worker wakes the UI thread. It creates the swapchain, uploads the software textures and renders the first two GPU frames before handing the queue to the UI thread. On the tested Windows driver an earlier transfer left about 5 MiB of extra private commit. There is no permanent render thread.
+
+During the two submissions, a request and reply event serialize access to the borrowed draw data. The window thread services synchronous Win32 messages during DXGI calls and runs all probe callbacks itself. Live resize redraws cannot reenter the exchange. A second draw is requested even for a static window so the worker can retire. Closing before the handoff completes joins the worker before releasing the window.
 
 Between frames CUI uploads live textures in handle order, preserving holes, and creates the fallback texel last. Only a successful transfer replaces the renderer and releases the software surface. Failure leaves the software renderer usable. Query the current backend when needed since it can change after the first frame. See `tests/test_gpu_start.c`.
 

@@ -109,6 +109,7 @@ typedef struct {
         cui_window_placement saved;
     } full;
     HANDLE timer;          /* timed waits: high resolution where Windows has it (10 1803 and later) */
+    bool instant_show;     /* first software frame during D3D12 startup */
     bool show_pending;     /* shown with the first picture (cui__plat_show) */
     bool ole_drop;         /* the window is an OLE drop target (cui_app_desc.file_hover) */
     /* cui_app_frames_on_change */
@@ -1641,6 +1642,7 @@ void cui__plat_show(cui_app *app) {
         }
         ShowWindow(w->hwnd, SW_SHOW);
     } else if (plain && !maximized) {
+        w->instant_show = app->gpu_start != NULL;
         w->show_pending = true;
         return;
     } else {
@@ -1652,7 +1654,16 @@ void cui__plat_show(cui_app *app) {
 static void cui__win32_show_now(cui__win32 *w) {
     if (!w->show_pending) return;
     w->show_pending = false;
+    /* A window fade can keep the already drawn first frame invisible for
+     * another 100 ms. Suppress only this window's initial transition. */
+    BOOL disabled = TRUE;
+    bool changed = w->instant_show &&
+        SUCCEEDED(DwmSetWindowAttribute(w->hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, &disabled, sizeof disabled));
     ShowWindow(w->hwnd, SW_SHOWNA);
+    if (changed) {
+        disabled = FALSE;
+        DwmSetWindowAttribute(w->hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, &disabled, sizeof disabled);
+    }
 }
 
 static void cui__win32_activate(cui__win32 *w) {

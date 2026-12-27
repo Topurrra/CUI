@@ -5,6 +5,14 @@
 #include <string.h>
 #include <windows.h>
 
+static DWORD owner;
+static int waits, wrong_thread;
+static void observe(void *user, cui_probe_mark mark) {
+    (void)user;
+    if (GetCurrentThreadId() != owner) wrong_thread = 1;
+    if (mark == CUI_PROBE_GPU_READY) waits++;
+}
+
 static bool capture(cui_app *app, cui_texture image, const unsigned char expected[4]) {
     if (!cui_app_frame_poll(app)) return false;
     cui_ctx *ui = cui_app_ui(app);
@@ -31,7 +39,14 @@ int main(void) {
     d.hidden = false;
     app = cui_app_create(&d);
     if (!app) return 1;
+    cui_app_destroy(app); /* close before a frame */
+    app = cui_app_create(&d);
+    if (!app || !cui_app_frame_poll(app)) return 1;
+    cui_app_present(app);
     cui_app_destroy(app); /* close during device creation */
+
+    owner = GetCurrentThreadId();
+    cui_set_probe_with_gpu_status(observe, NULL);
 
     app = cui_app_create(&d);
     if (!app || !cui_app_is_software(app)) return 1;
@@ -42,6 +57,7 @@ int main(void) {
     cui_image_destroy(ui,hole);
     bool ok = image != 0;
     for (int i=0; ok && !cui_app_is_gpu(app) && i<500; ++i) {
+        if (i == 1) cui_app_set_size(app, 320, 168);
         ok = capture(app,image,red);
         Sleep(3);
     }
@@ -51,6 +67,8 @@ int main(void) {
         cui_image_update(ui,image,0,0,1,1,color,4);
         ok = capture(app,image,color);
     }
+    ok = ok && waits >= 2 && !wrong_thread;
+    cui_set_probe(NULL, NULL);
     cui_image_destroy(ui,image);
     cui_app_destroy(app);
     puts(ok ? "Software texture, gap, GPU updates and early close passed" : "GPU texture handoff failed");

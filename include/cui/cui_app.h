@@ -194,7 +194,7 @@ typedef struct cui_app_desc {
     bool low_latency_gpu;
     /* D3D12 only. Preserve back buffers and redraw changed regions. Off by default. */
     bool retained_gpu;
-    /* Win32 D3D12 only. Show software frames during device creation and
+    /* Win32 D3D12 only. Start the device after the first software frame and
      * transfer textures between frames. Software stays active on failure.
      * Off by default. Hidden and screenshot windows start synchronously. */
     bool async_gpu;

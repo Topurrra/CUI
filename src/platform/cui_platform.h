@@ -8,6 +8,8 @@
 
 #if defined(CUI_D3D12) && defined(_WIN32)
 void *cui__d3d12_begin(void *window, bool vsync, bool quick, bool retained);
+void cui__d3d12_launch(void *job);
+bool cui__d3d12_warming(cui_gpu_renderer *r);
 bool cui__d3d12_end(void *job, cui_sw_renderer *sw, cui_gpu_renderer **out);
 #endif
 
@@ -30,6 +32,7 @@ struct cui_app {
     bool gl_starting;          /* OpenGL is being set up on another thread; software draws meanwhile */
     void *gl_start;            /* backend state of that */
     void *gpu_start;
+    bool gpu_exchange;
     void (*release_surface)(cui_app *app);
     cui_sw_renderer *sw;
     struct cui_gpu_renderer *gpu;       /* the platform's GPU renderer (CUI_D3D12, CUI_VULKAN or CUI_METAL builds) */

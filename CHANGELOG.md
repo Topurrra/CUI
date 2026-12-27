@@ -6,7 +6,7 @@ What changed in CUI, newest first. Every component mentioned here runs live in t
 
 ### Added
 
-- **Windows startup.** Set `cui_app_desc.async_gpu` for an interactive software frame while Direct3D 12 starts. CUI transfers textures between frames and allocates a second command allocator only when the GPU needs it.
+- **Windows startup.** Set `cui_app_desc.async_gpu` for an interactive software frame while Direct3D 12 starts. The worker starts after the first software presentation and handles the first two GPU frames to reduce driver memory. Probe callbacks stay on the window thread. CUI transfers textures between frames and allocates a second command allocator only when the GPU needs it.
 
 - **Native Windows builds.** Opt in to `CUI_D3D12_PRECOMPILE` to embed the vertex and pixel shaders at build time.
 - **Presentation diagnostics.** `cui_set_probe_with_gpu_status` reports explicit occlusion and abnormal wait results. Existing callbacks receive the same marks as before.
