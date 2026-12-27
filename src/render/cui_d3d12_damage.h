@@ -38,6 +38,7 @@ static cui__damage cui__frame_damage(cui__frame_history *prev, const cui_draw_da
         prev->cap = cap;
         valid = false;
     }
+    uint32_t first = 0, end = (uint32_t)dd->vertex_count;
     const cui_vertex *old = (const cui_vertex *)prev->bytes;
     if (valid && vb == prev->vbytes && ib == prev->ibytes && cb == prev->cbytes &&
         prev->atlas == dd->font_atlas && !memcmp(&prev->clear, &dd->clear_color, sizeof prev->clear) &&
@@ -46,15 +47,25 @@ static cui__damage cui__frame_damage(cui__frame_history *prev, const cui_draw_da
             prev->valid = true;
             return (cui__damage){0, 0, 0, 0};
         }
+        /* A caret, tab or highlight usually changes only a small run. Skip
+         * equal blocks on both sides, including when copying history back.
+         * Indices need not be sorted or refer to adjacent vertices. */
+        const uint32_t block = 32;
+        while (end - first >= block &&
+               !memcmp(old + first, dd->vertices + first, block * sizeof *old)) first += block;
+        while (end - first >= block &&
+               !memcmp(old + end - block, dd->vertices + end - block, block * sizeof *old)) end -= block;
         /* Cover the old and new bounds of every affected triangle. Include
          * unchanged vertices of those triangles and all overlapping layers. */
         float x0 = (float)full.x1, y0 = (float)full.y1, x1 = 0, y1 = 0;
         for (int i = 0; i < dd->index_count; i += 3) {
             const uint32_t *ix = dd->indices + i;
+            if (ix[0] < first && ix[1] < first && ix[2] < first) continue;
             bool changed = false;
             for (int j = 0; j < 3; ++j) {
                 if (ix[j] >= (uint32_t)dd->vertex_count) return full;
-                if (memcmp(old + ix[j], dd->vertices + ix[j], sizeof *old)) changed = true;
+                if (!changed && ix[j] >= first && ix[j] < end &&
+                    memcmp(old + ix[j], dd->vertices + ix[j], sizeof *old)) changed = true;
             }
             if (!changed) continue;
             for (int j = 0; j < 6; ++j) {
@@ -76,7 +87,7 @@ static cui__damage cui__frame_damage(cui__frame_history *prev, const cui_draw_da
         memcpy(prev->bytes + vb, dd->indices, ib);
         memcpy(prev->bytes + vb + ib, dd->commands, cb);
     }
-    memcpy(prev->bytes, dd->vertices, vb);
+    memcpy(prev->bytes + first * sizeof *old, dd->vertices + first, (end - first) * sizeof *old);
     prev->vbytes = vb; prev->ibytes = ib; prev->cbytes = cb;
     prev->atlas = dd->font_atlas;
     prev->clear = dd->clear_color;

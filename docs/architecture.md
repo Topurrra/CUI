@@ -157,7 +157,7 @@ When a component grows past a screen or two, split it by phase rather than by li
 
 Set `cui_app_desc.retained_gpu` at creation or pass the final flag to `cui_gpu_create_d3d12_ex`. This uses a flip-sequential swapchain. Each back buffer tracks its own last successful drawing, so differences span the actual buffer rotation. Matching command streams and indices allow a comparison of the old and new triangles. The renderer clears the rectangle enclosing both sets of changed bounds and draws all overlapping layers clipped to that rectangle. An identical drawing skips both operations but still presents.
 
-The history budget is 256 KiB per back buffer. Oversized frames, allocation failure, texture changes, resizing, invalidated buffers and incompatible streams fall back to full rendering. The default flip-discard path keeps no frame copies. See `tests/test_smooth_motion.c` and `tests/test_app_screenshot.c --d3d12`.
+The renderer skips equal blocks at both ends of the vertex stream when comparing triangles and updating history. Indices may refer across those blocks. Clip changes stay local to one command list. The history budget is 256 KiB per back buffer. Oversized frames, allocation failure, texture changes, resizing, invalidated buffers and incompatible streams fall back to full rendering. The default flip-discard path keeps no frame copies. See `tests/test_smooth_motion.c` and `tests/test_app_screenshot.c --d3d12`.
 
 ## Motion and input
 

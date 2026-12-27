@@ -117,6 +117,20 @@ int main(void) {
     CHECK(cui__frame_damage(&history,&dd).x1 == 300);
     dd.vertex_count = 20000;
     CHECK(cui__frame_damage(&history,&dd).x1 == 300 && !history.valid);
+    /* Block boundaries, a short tail and a triangle spanning unchanged blocks. */
+    cui_vertex many[129] = {{0}};
+    dd.vertex_count = 129;
+    dd.vertices = many;
+    ix[0] = 1; ix[1] = 64; ix[2] = 128;
+    many[1].x = 10; many[64].x = 50; many[128].x = 90;
+    CHECK(cui__frame_damage(&history,&dd).x1 == 300);
+    for (int k = 0; k < 129; k++) {
+        many[k].color.r++;
+        rect = cui__frame_damage(&history,&dd);
+        if (k == 1 || k == 64 || k == 128) CHECK(rect.x0 == 9 && rect.x1 == 91);
+        CHECK(!memcmp(history.bytes, many, sizeof many));
+        CHECK(cui__frame_damage(&history,&dd).x1 == 0);
+    }
     free(history.bytes);
     return 0;
 }

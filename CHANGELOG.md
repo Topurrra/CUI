@@ -6,6 +6,9 @@ What changed in CUI, newest first. Every component mentioned here runs live in t
 
 ### Added
 
+- **Retained Direct3D 12 redraws.** Skip unchanged vertex ranges when comparing and updating drawing history. Avoid repeating an identical clipping rectangle within a command list. The cache budget is unchanged.
+- **Clang on MinGW.** Use the Clang link-time optimization flag for CUI apps. The library still supports its C99 build.
+
 - **Motion presets.** Choose Responsive (the previous timing) or Fluid with `cui_set_motion_preset`. Smooth motion remains opt-in.
 - **Retained Direct3D 12 rendering.** Set `cui_app_desc.retained_gpu` to reuse unchanged pixels. History is bounded to 256 KiB per back buffer and the renderer falls back to full redraws when necessary.
 

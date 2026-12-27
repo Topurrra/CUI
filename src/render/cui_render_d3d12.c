@@ -767,6 +767,7 @@ static bool cui__d3d12_draw(cui_gpu_renderer *r, const cui__d3d12_frame *f, cons
     cmd->lpVtbl->IASetVertexBuffers(cmd, 0, 1, &vbv);
     cmd->lpVtbl->IASetIndexBuffer(cmd, &ibv);
     cmd->lpVtbl->SetGraphicsRoot32BitConstants(cmd, 0, 4, viewport, 0);
+    D3D12_RECT last_clip = {0};
     int bound = -1;
     for (int i = 0; i < dd->command_count; i++) {
         const cui_draw_cmd *c = &dd->commands[i];
@@ -779,7 +780,10 @@ static bool cui__d3d12_draw(cui_gpu_renderer *r, const cui__d3d12_frame *f, cons
         if (y1 > f->damage.y1) y1 = f->damage.y1;
         if (x1 <= x0 || y1 <= y0) continue;
         D3D12_RECT sc = { x0, y0, x1, y1 };
-        cmd->lpVtbl->RSSetScissorRects(cmd, 1, &sc);
+        if (last_clip.left != x0 || last_clip.top != y0 || last_clip.right != x1 || last_clip.bottom != y1) {
+            cmd->lpVtbl->RSSetScissorRects(cmd, 1, &sc);
+            last_clip = sc;
+        }
         cui_texture t = c->texture ? c->texture : dd->font_atlas;
         int slot = (int)t - 1;
         if (slot < 0 || slot >= r->tex_count || !r->tex[slot].res) slot = r->none;
