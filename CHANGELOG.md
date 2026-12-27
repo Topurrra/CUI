@@ -6,6 +6,10 @@ What changed in CUI, newest first. Every component mentioned here runs live in t
 
 ### Added
 
+- **Virtual trees.** Use `cui_tree_skip_rows` to reserve offscreen rows without building their layout. Shift ranges and Select All still cover the full tree.
+- **Fluid scrolling.** Wheel steps respond earlier and ease through the final pixels. Precise scrolling and reduced motion retain their existing behaviour.
+- **Direct3D 12.** Asynchronous GPU windows pack geometry into a single upload and release oversized buffers after sustained light use.
+
 - **Windows graphics recovery.** Apps can opt in to software fallback after a Direct3D 12 failure with `cui_app_desc.gpu_reset`. Low-latency windows adapt their frame queue when the monitor or power source changes.
 - **Large trees.** Apps can omit offscreen leaf details while keeping selection, layout and keyboard navigation. Scroll areas next to a divider can leave its grab area clear.
 

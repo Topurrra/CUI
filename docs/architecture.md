@@ -44,6 +44,8 @@ The local change to `third_party/stb_image.h` removes the two temporary filter r
 
 Set `async_gpu` on a normal GPU window to overlap device and pipeline creation with software rendering. The default, hidden windows, backdrop windows and screenshot captures use the synchronous path. The first software frame is presented before the driver worker starts. For a normal deferred window, Win32 temporarily skips the DWM opening transition during the first `ShowWindow` and restores transitions immediately afterwards. This leaves system preferences and subsequent minimize, restore and maximize behaviour unchanged. Once the device is ready the worker wakes the UI thread. It creates the swapchain, uploads the software textures and renders the first two GPU frames before handing the queue to the UI thread. On the tested Windows driver an earlier transfer left about 5 MiB of extra private commit. There is no permanent render thread.
 
+In the asynchronous path, each draw reserves one aligned range for both vertex and index data. The upload grows in 64 KiB units with spare space for nearby frame sizes. When a slot of at least 512 KiB has used at most a quarter of its capacity on 90 consecutive submissions, the renderer retires its buffer after its fence completes. Subsequent uploads allocate on demand. No idle timer is involved.
+
 During the two submissions, a request and reply event serialize access to the borrowed draw data. The window thread services synchronous Win32 messages during DXGI calls and runs all probe callbacks itself. Live resize redraws cannot reenter the exchange. A second draw is requested even for a static window so the worker can retire. Closing before the handoff completes joins the worker before releasing the window.
 
 Between frames CUI uploads live textures in handle order, preserving holes, and creates the fallback texel last. Only a successful transfer replaces the renderer and releases the software surface. Failure leaves the software renderer usable. Query the current backend when needed since it can change after the first frame. See `tests/test_gpu_start.c`.
@@ -55,6 +57,8 @@ This path starts with one command allocator. It reuses completed work and create
 For Win32 Direct3D 12, setting `cui_app_desc.gpu_reset` opts into software fallback after startup. The callback runs on the window thread between frames. Discard every app-owned image handle without calling `cui_image_destroy` on it. Recreate images from source on demand. The font and emoji atlases and Markdown image cache refresh automatically. The software renderer remains active for this window. A null callback preserves existing behavior.
 
 ### Fixed-height file trees
+
+Inside a scrolling multi-tree, use `cui_tree_skip_rows` for consecutive offscreen siblings. A single spacer reserves 30 points per row and the one-point gaps. Pass the first row’s top relative to the content origin and a callback returning each item, ID key and label. The callback runs during the call only when keyboard navigation or range selection needs the complete order. Continue building expanded containers, the viewport and a margin for scrolling. Live siblings must use the same pushed key and label as the callback.
 
 For a fixed-width tree, `cui_tree_opts.omit_details` skips the icon and label of an offscreen leaf. Keep submitting the row for selection, drag, scrolling and keyboard navigation. Only set the flag when the caller knows the row lies outside the current viewport, including any animation. For a scroll area beside a pane splitter, `cui_scroll_opts.beside_divider` reserves the three points beyond the thumb for divider input.
 
@@ -193,7 +197,7 @@ The renderer skips equal blocks at both ends of the vertex stream when comparing
 
 ## Motion and input
 
-`cui_set_motion_preset(ui, CUI_MOTION_FLUID)` lengthens pane and control transitions and wheel easing. The default `CUI_MOTION_RESPONSIVE` preserves the shorter timings. Switching does not enable animation, reset a pane or override reduced motion.
+`cui_set_motion_preset(ui, CUI_MOTION_FLUID)` lengthens pane and control transitions and wheel easing. Each wheel stroke starts with an impulse capped at one line, keeps velocity on same-direction input and restarts on reversal. The final few pixels blend into a DPI-adjusted minimum step. The default `CUI_MOTION_RESPONSIVE` preserves the shorter timings. Switching does not enable animation, reset a pane or override reduced motion.
 
 Enable optional motion with `cui_set_smooth_motion(ui, true)`. Win32 also checks the system animation preference at startup and on settings changes. Keep direct manipulation, such as dragging a splitter, tied to the pointer.
 
