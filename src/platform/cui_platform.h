@@ -13,6 +13,7 @@ bool cui__plat_on_battery(void);
 bool cui__app_short_queue(double hz, bool battery);
 void cui__d3d12_queue(cui_gpu_renderer *r, bool quick);
 bool cui__d3d12_lost(cui_gpu_renderer *r);
+size_t cui__d3d12_upload_capacity(const cui_gpu_renderer *r);
 void cui__d3d12_lose(cui_gpu_renderer *r);
 bool cui__d3d12_warming(cui_gpu_renderer *r);
 bool cui__d3d12_end(void *job, cui_sw_renderer *sw, cui_gpu_renderer **out);

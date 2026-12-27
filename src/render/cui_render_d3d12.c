@@ -42,6 +42,7 @@ typedef struct cui__d3d12_buffer {      /* a mapped buffer */
     uint8_t *ptr;
     D3D12_GPU_VIRTUAL_ADDRESS va;
     size_t cap, used;
+    unsigned light_frames;
 } cui__d3d12_buffer;
 
 typedef struct cui__d3d12_tex { ID3D12Resource *res; int bpp; DXGI_FORMAT fmt; } cui__d3d12_tex;
@@ -152,6 +153,10 @@ static bool cui__d3d12_release_later(cui_gpu_renderer *r, IUnknown *obj, int slo
     return true;
 }
 
+size_t cui__d3d12_upload_capacity(const cui_gpu_renderer *r) {
+    return r->upload[0].cap + r->upload[1].cap;
+}
+
 /* The open command list, opened on the next allocator once its last submission is done. NULL
  * when the renderer has stopped or the list will not open: the caller records nothing. */
 static ID3D12GraphicsCommandList *cui__d3d12_cmd(cui_gpu_renderer *r) {
@@ -172,7 +177,16 @@ static ID3D12GraphicsCommandList *cui__d3d12_cmd(cui_gpu_renderer *r) {
             cui__d3d12_lose(r);
             return NULL;
         }
-        r->upload[f].used = 0;
+        /* Only trim storage whose submission has completed. A single large
+         * frame must not pin its high-water mark throughout a small document. */
+        cui__d3d12_buffer *u = &r->upload[f];
+        if (r->compact && u->cap >= (size_t)512 * 1024 && u->used <= u->cap / 4) {
+            if (++u->light_frames >= 90) {
+                CUI__REL(u->res);
+                *u = (cui__d3d12_buffer){0};
+            }
+        } else u->light_frames = 0;
+        u->used = 0;
         r->texture_bytes = 0;
         r->open = true;
     }
@@ -254,7 +268,15 @@ static uint8_t *cui__d3d12_upload(cui_gpu_renderer *r, size_t bytes, size_t alig
     if (!u->res || at + bytes > u->cap) {
         /* A 512-square R8 atlas and the initial icons fit in five 64 KiB blocks. */
         size_t cap = u->cap ? u->cap * 2 : (size_t)(r->compact ? 64 : 320) << 10;
-        while (cap < bytes) cap *= 2;
+        if (r->compact) {
+            /* Reserve geometry together in 64 KiB pages. Keep a little
+             * headroom without doubling a mostly empty startup buffer. */
+            size_t need = bytes + bytes / 8;
+            if (need < bytes || need > SIZE_MAX - 65535) return NULL;
+            cap = (need + 65535) & ~(size_t)65535;
+            size_t grow = u->cap + (u->cap < 131072 ? 65536 : u->cap / 2);
+            if (cap < grow) cap = (grow + 65535) & ~(size_t)65535;
+        } else while (cap < bytes) cap *= 2;
         cui__d3d12_buffer grown;
         if (!cui__d3d12_buffer_make(r, &grown, cap, D3D12_HEAP_TYPE_UPLOAD)) return NULL;
         if (u->res && !cui__d3d12_release_later(r, (IUnknown *)u->res, -1)) {
@@ -867,9 +889,18 @@ static bool cui__d3d12_draw(cui_gpu_renderer *r, const cui__d3d12_frame *f, cons
     if (f->damage.x0 >= f->damage.x1 || f->damage.y0 >= f->damage.y1) return true;
     size_t vbytes = sizeof(cui_vertex) * (size_t)dd->vertex_count, ibytes = sizeof(uint32_t) * (size_t)dd->index_count;
     D3D12_GPU_VIRTUAL_ADDRESS vva = 0, iva = 0;
-    uint8_t *v = dd->index_count ? cui__d3d12_upload(r, vbytes, 16, &vva, NULL, NULL) : NULL;
-    uint8_t *ix = v ? cui__d3d12_upload(r, ibytes, 16, &iva, NULL, NULL) : NULL;
     if (!dd->index_count) return true;
+    uint8_t *v, *ix;
+    if (r->compact) {
+        size_t split = (vbytes + 15) & ~(size_t)15;
+        if (split < vbytes || ibytes > SIZE_MAX - split) return false;
+        v = cui__d3d12_upload(r, split + ibytes, 16, &vva, NULL, NULL);
+        ix = v ? v + split : NULL;
+        iva = vva + split;
+    } else {
+        v = cui__d3d12_upload(r, vbytes, 16, &vva, NULL, NULL);
+        ix = v ? cui__d3d12_upload(r, ibytes, 16, &iva, NULL, NULL) : NULL;
+    }
     if (!v || !ix) return false;
     memcpy(v, dd->vertices, vbytes);
     memcpy(ix, dd->indices, ibytes);

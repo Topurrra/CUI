@@ -78,6 +78,18 @@ int main(void) {
     }
     ok = ok && waits >= 2 && !wrong_thread;
     cui_set_probe(NULL, NULL);
+    /* A one-frame burst of geometry must not keep a large mapped buffer. */
+    if (ok && cui_app_frame_poll(app)) {
+        for (int i=0; i<9000; ++i)
+            cui_draw_image(ui, image, (cui_rect){0,0,100,90}, (cui_rect){0,0,1,1}, (cui_corners){0}, CUI_RGB(0xffffff));
+        cui_app_present(app);
+        size_t high = cui__d3d12_upload_capacity(app->gpu);
+        for (int i=0; ok && i<100; ++i)
+            ok = capture(app,image,red);
+        size_t low = cui__d3d12_upload_capacity(app->gpu);
+        printf("Upload capacity %zu -> %zu bytes\n", high, low);
+        ok = ok && high >= 512 * 1024 && low < high;
+    } else ok = false;
     /* Real flip-chain changes with a synthetic high-refresh/battery policy. */
     for (int i=0; ok && i<4; ++i) {
         cui__d3d12_queue(app->gpu, cui__app_short_queue(144, i%2 != 0));
