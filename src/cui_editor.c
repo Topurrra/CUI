@@ -4419,6 +4419,7 @@ static void cui__edf_pointer(cui__edf *f) {
      * jump, a modal or a drag. Pointer hits use the last presented offset. */
     bool glide = ui->smooth_motion && ui->theme.motion > 0 && !ui->autoscroll.active &&
                  !ui->mdown[0] && !ui->mpressed[1] && !ui->prev_modal.id && !E->reveal;
+    double sideways = 0;
     if (ui->glide.id == f->sid && (!glide || ui->glide.frame + 1 != ui->frame ||
         ui->glide.position != st->sy || ui->glide.typed != ui->typed_seq)) ui->glide.id = 0;
     if (ui->scroll_target == f->sid && (ui->scroll_dy != 0 || ui->scroll_dx != 0)) {
@@ -4437,9 +4438,22 @@ static void cui__edf_pointer(cui__edf *f) {
             if (ui->glide.id == f->sid) ui->glide.id = 0;
             st->sy += delta;
         }
-        st->sx -= (double)dx * 44;
+        sideways = -(double)dx * 44;
+        if (sideways && ui->horizontal_owner != f->sid) {
+            ui->horizontal_owner = f->sid;
+            ui->horizontal_glide.frame = 0;
+        }
         st->last_activity = ui->time;
         ui->scroll_dy = ui->scroll_dx = 0;   /* consumed */
+    }
+    if (ui->horizontal_owner == f->sid) {
+        if (!glide) {
+            st->sx += sideways;
+            ui->horizontal_owner = 0;
+        } else {
+            st->sx = cui_scroll_advance(ui, &ui->horizontal_glide, st->sx, sideways, f->max_sx);
+            if (st->sx == ui->horizontal_glide.target) ui->horizontal_owner = 0;
+        }
     }
     if (ui->glide.id == f->sid) {
         ui->glide.target = CUI_CLAMP(ui->glide.target, 0.0, f->max_sy);

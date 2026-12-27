@@ -370,6 +370,28 @@ static cui_ctx *mouse_ctx(scene *s, float w) {
     return ui;
 }
 
+static void test_history_motion(void) {
+    scene s;
+    cui_ctx *ui = mouse_ctx(&s, 640);
+    cui_set_reduced_motion(ui, false);
+    cui_set_smooth_motion(ui, true);
+    for (int i = 0; i < 80; i++) W(s.vt, "history\r\n");
+    build(ui, &s);
+    at_cell(ui, &s, 2, 2);
+    cui_input_scroll(ui, 0, 2); build(ui, &s);
+    CHECK(s.r.scrolled > 0 && s.r.scrolled < 6);
+    for (int i = 0; i < 30; ++i) build(ui, &s);
+    CHECK_EQ(s.r.scrolled, 6);
+    cui_input_scroll(ui, 0, -2); build(ui, &s);
+    for (int i = 0; i < 30; ++i) build(ui, &s);
+    CHECK_EQ(s.r.scrolled, 0);
+    W(s.vt, "\x1b[?1000h\x1b[?1006h");
+    cui_input_scroll(ui, 0, 1); build(ui, &s);
+    CHECK(s.r.input_len > 0 && s.r.scrolled == 0);
+    cui_vt_destroy(s.vt);
+    cui_destroy(ui);
+}
+
 static void test_mouse(void) {
     scene s;
     cui_ctx *ui = mouse_ctx(&s, 640);
@@ -891,6 +913,7 @@ int main(void) {
     test_resize_and_limits();
     test_speed();
     test_view();
+    test_history_motion();
     test_mouse();
     test_focus();
     test_sgr();

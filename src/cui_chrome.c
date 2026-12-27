@@ -1381,7 +1381,13 @@ static void cui__dtf_scroll_strip(cui__dtf *f, cui_scroll_state *ss) {
     if (ui->scroll_dy != 0 && ui->scroll_dx == 0 && ss->content_w > ss->view_w + 0.5f) {
         cui_rect vr = cui__prev_rect(ui, f->sid);
         if (vr.w > 0 && cui__rect_contains(vr, ui->mx, ui->my)) {
+            if (ui->smooth_motion && (ui->precise_wheel || (ss->tx - ss->x) * ui->scroll_dy > 0)) {
+                ss->tx = ss->x;
+                ss->wheel_vx = 0;
+            }
             ss->tx -= ui->scroll_dy * 44;
+            if (ui->smooth_motion && ui->precise_wheel)
+                ss->x = cui__clampf(ss->tx, 0, ss->content_w - ss->view_w);
             ss->last_activity = ui->time;
             ui->scroll_dy = 0;
         }
@@ -1406,6 +1412,7 @@ static void cui__dtf_tab_motion(cui__dtf *f, cui__dtab_state *ts, int k) {
         if (f->pose_from > f->pose_to && k >= f->pose_to && k < f->pose_from) target = shift;
     }
     if (dragged) { ts->x.x = f->pose_x - f->left[k]; ts->x.v = 0; }
+    else if (ui->smooth_motion) cui__spring(ui, &ts->x, target, 0.18f, 0);
     else cui__spring(ui, &ts->x, target, CUI_SPRING_SMOOTH);
 }
 
@@ -1618,7 +1625,7 @@ cui_doc_tabs_result cui_doc_tabs_ex(cui_ctx *ui, const char *id_str, const cui_d
             strip->lit = selected_id;
             strip->selection = strip->fading && f.pose_from < 0 ? 0 : 1;
         }
-        cui__tween(ui, &strip->selection, 1, CUI__T_HOVER);
+        cui__tween(ui, &strip->selection, 1, 0.115f);
     } else f.st->lit = 0;
     for (int k = 0; k < count; k++) cui__dtf_build_tab(&f, k, vis_sel, rad, fs);
     cui__close(ui);

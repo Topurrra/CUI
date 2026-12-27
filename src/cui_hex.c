@@ -10,6 +10,7 @@
 #define CUI__HEX_COPY_MAX ((size_t)1 << 22)   /* bytes copied at most (4 MiB) */
 
 typedef struct {
+    float wheel_v;
     double pos, target;                 /* top of the view, in rows */
     cui_hex_selection own;              /* the selection when the caller passes none */
     size_t goto_off;
@@ -434,7 +435,13 @@ static void cui__hxf_pointer(cui__hxf *f) {
     }
     if (!ui->mdown[0]) s->dragging = s->bar_drag = false;
     if (ui->scroll_target == f->sid && ui->scroll_dy != 0 && f->max_top > 0) {
-        s->target -= (double)ui->scroll_dy * 3.0;
+        double delta = -(double)ui->scroll_dy * 3.0;
+        if (ui->smooth_motion) {
+            bool direct = ui->precise_wheel || ui->autoscroll.active;
+            if (direct || (s->target - s->pos) * delta < 0) { s->target = s->pos; s->wheel_v = 0; }
+            if (direct) s->pos = CUI_CLAMP(s->pos + delta, 0.0, f->max_top);
+        }
+        s->target += delta;
         s->last_activity = ui->time;
         ui->scroll_dy = 0;   /* consumed */
     }
@@ -713,7 +720,14 @@ static void cui__hxf_scroll(cui__hxf *f) {
     s->target = CUI_MAX(0.0, CUI_MIN(max_top, s->target));
     if (s->pos > max_top) s->pos = max_top;
     float motion = ui->theme.motion;
-    if (motion <= 0 || ui->frame <= 1) s->pos = s->target;
+    if (motion <= 0 || ui->frame <= 1 || (ui->smooth_motion && f->reveal)) {
+        s->pos = s->target;
+        s->wheel_v = 0;
+    } else if (ui->smooth_motion) {
+        double points = (s->target - s->pos) * f->row_h;
+        double step = cui__glide_step(ui, 0, points, &s->wheel_v);
+        s->pos = step == points ? s->target : s->pos + step / f->row_h;
+    }
     else {
         double a = 1.0 - exp(-(double)ui->step * 4.6 / (0.14 * (double)motion));
         s->pos += (s->target - s->pos) * a;

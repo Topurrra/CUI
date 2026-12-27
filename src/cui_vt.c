@@ -1728,7 +1728,9 @@ typedef struct { int64_t row; int col; } cui__vt_pos;      /* row counted from t
 typedef struct {
     int off;                          /* rows scrolled back from the live screen */
     bool selecting, has_sel, init;
-    float wheel_rows;                 /* retain sub-row input in local history only */
+    cui_scroll_motion history;
+    float history_shift;               /* painted offset within the top row */
+    int history_top;
     cui__vt_pos a, b;
     float press_x, press_y;
     uint64_t seen_total;
@@ -2103,10 +2105,10 @@ static char *cui__vt_selection_text(cui_ctx *ui, const cui_vt *v, const cui__vt_
     return out;
 }
 
-static cui__vt_pos cui__vt_pos_at(const cui_vt *v, const cui__vt_state *st, cui_rect pr, float padx, float pady, float cw, float lh, float mx, float my) {
-    int row = (int)floorf((my - pr.y - pady) / lh);
+static cui__vt_pos cui__vt_pos_at(const cui_vt *v, const cui__vt_state *st, cui_rect pr, float padx, float pady, float cw, float lh, float mx, float my, float shift) {
+    int row = (int)floorf((my - pr.y - pady - shift) / lh);
     int col = (int)floorf((mx - pr.x - padx) / cw);
-    row = CUI_CLAMP(row, 0, v->rows - 1);
+    row = CUI_CLAMP(row, 0, v->rows - 1 + (shift < 0 && st->off > 0));
     col = CUI_CLAMP(col, 0, v->cols - 1);
     return (cui__vt_pos){ (int64_t)v->sb_total - st->off + row, col };
 }
@@ -2231,7 +2233,7 @@ static bool cui__vt_box0(cui_ctx *ui, uint32_t cp, cui_rect c, cui_color col) {
 
 typedef struct {
     const cui_vt *v;
-    float cw, lh, size, padx, pady;
+    float cw, lh, size, padx, pady, history_shift;
     int off;
     bool focused, show_cursor, has_sel;
     int shape;                        /* CUI_VT_CURSOR_* */
@@ -2464,10 +2466,11 @@ static void cui__paint_vt(cui_ctx *ui, cui_node *n, void *data) {
     bool unshaped = ui->text_unshaped;
     ui->text_unshaped = true;                     /* cells are drawn one by one in screen order: never as bidi paragraphs */
     cui__paint_wheel_hit(ui, p->wheel, r);
-    float x0 = r.x + p->padx, y0 = r.y + p->pady, fh = cui__font_line_height(ui, CUI_FONT_MONO, p->size), asc = cui__font_ascent(ui, CUI_FONT_MONO, p->size);
+    float x0 = r.x + p->padx, y0 = r.y + p->pady + p->history_shift, fh = cui__font_line_height(ui, CUI_FONT_MONO, p->size), asc = cui__font_ascent(ui, CUI_FONT_MONO, p->size);
     cui_push_clip(ui, (cui_rect){ r.x, r.y + 1, r.w, r.h - 2 });
     char *buf = (char *)cui__frame_alloc(ui, (size_t)v->cols * 4 + 8);
-    for (int y = 0; y < v->rows; y++) {
+    int visible_rows = v->rows + (p->history_shift < 0 && p->off > 0);
+    for (int y = 0; y < visible_rows; y++) {
         float ry = y0 + (float)y * p->lh;
         if (ry > r.y + r.h) break;
         int cn; bool wrapped;
@@ -2564,7 +2567,7 @@ static void cui__paint_vt(cui_ctx *ui, cui_node *n, void *data) {
             }
         }
     }
-    if (p->links) cui__vt_links_paint(ui, v, p->lk, (int64_t)v->sb_total - p->off, v->rows, x0, y0, p->cw, p->lh, p->fg);   /* link underlines */
+    if (p->links) cui__vt_links_paint(ui, v, p->lk, (int64_t)v->sb_total - p->off, visible_rows, x0, y0, p->cw, p->lh, p->fg);   /* link underlines */
     /* the cursor (where it was when a synchronized update opened, while one is shown) */
     int ccx = p->snap ? p->scx : v->cx, ccy = p->snap ? p->scy : v->cy;
     bool cvis = p->snap ? p->scursor : v->cursor_vis;
@@ -2688,9 +2691,13 @@ static cui_vt_result cui__vt_view_body(cui_ctx *ui, const char *id_str, cui_vt *
     bool grab = can_grab && (!mshift || st->btn_down != 0);
     cui__vt_geom geom = { pr, padx, pady, cw, lh };
     /* wheel */
-    if (!ui->smooth_motion || v->cur || grab || !in.hovered || ui->mdown[0] ||
-        cui_key_pressed(ui, CUI_KEY_HOME) || cui_key_pressed(ui, CUI_KEY_END) || ui->text_in_len)
-        st->wheel_rows = 0;
+    /* Keep application mouse reports and alternate screens synchronous. */
+    double wheel_delta = 0;
+    bool local_motion = ui->smooth_motion && ui->theme.motion > 0 && !v->cur && !grab && !can_grab &&
+                        !st->selecting && !ui->mdown[0] && !ui->mpressed[1] && !ui->prev_modal.id &&
+                        !ui->text_in_len && !res.resized;
+    float hit_shift = st->off == st->history_top ? st->history_shift : 0;
+    st->history_shift = 0;
     if (ui->scroll_target == wid && ui->scroll_dy != 0 && grab) {
         float d = ui->scroll_dy;
         int k = CUI_CLAMP((int)lroundf(fabsf(d)), 1, 8), col, row;      /* one report per notch */
@@ -2703,11 +2710,8 @@ static cui_vt_result cui__vt_view_body(cui_ctx *ui, const char *id_str, cui_vt *
     } else if (ui->scroll_target == wid && ui->scroll_dy != 0) {
         float d = ui->scroll_dy;
         if (v->cur == 0) {
-            float rows = d * 3 + st->wheel_rows;
-            int whole = (int)lroundf(rows);
-            st->off = CUI_CLAMP(st->off + whole, 0, v->sb_count);
-            st->wheel_rows = ui->smooth_motion ? rows - (float)whole : 0;
-            if ((!st->off && st->wheel_rows < 0) || (st->off == v->sb_count && st->wheel_rows > 0)) st->wheel_rows = 0;
+            if (local_motion) wheel_delta = (double)d * 3 * lh;
+            else st->off = CUI_CLAMP(st->off + (int)lroundf(d * 3), 0, v->sb_count);
         }
         else {   /* a full screen program has no scrollback: the wheel moves its cursor */
             int k = (int)lroundf(fabsf(d) * 3);
@@ -2715,13 +2719,22 @@ static cui_vt_result cui__vt_view_body(cui_ctx *ui, const char *id_str, cui_vt *
         }
         ui->scroll_dy = 0;
     }
+    if (local_motion && lh > 0) {
+        double at = st->history_top == st->off && st->history.frame + 1 == ui->frame
+                  ? st->history.position : (double)st->off * lh;
+        double pos = cui_scroll_advance(ui, &st->history, at, wheel_delta, (double)v->sb_count * lh);
+        double row = pos / lh;
+        st->off = (int)ceil(row - 1e-7);
+        st->history_top = st->off;
+        st->history_shift = (float)((row - st->off) * lh);
+    } else st->history.frame = 0;
     /* mouse: select */
     if (grab || st->btn_down) cui__vt_mouse_frame(ui, st, v, &geom, in.hovered, can_grab && !mshift);
     if (in.hovered && !grab) cui__set_cursor(ui, CUI_CURSOR_TEXT);
     const cui__vt_lpaint *lk = NULL;              /* the link under the mouse with Ctrl held (`.links`, cui_vt_links.c) */
     bool sel_done = false;                        /* a selection was finished this frame (`.copy_on_select`) */
     if (pr.w > 0 && !grab) {
-        cui__vt_pos at = cui__vt_pos_at(v, st, pr, padx, pady, cw, lh, ui->mx, ui->my);
+        cui__vt_pos at = cui__vt_pos_at(v, st, pr, padx, pady, cw, lh, ui->mx, ui->my, hit_shift);
         if (o->links) lk = cui__vt_links_hover(ui, id, v, in.hovered, at.row, at.col, (ui->mods & CUI_MOD_CTRL) != 0);
         bool link_click = lk && lk->on && in.active && ui->mpressed[CUI_MOUSE_LEFT];
         if (link_click) { res.link = cui__vt_links_take(ui, id); st->selecting = false; }
@@ -2829,6 +2842,7 @@ static cui_vt_result cui__vt_view_body(cui_ctx *ui, const char *id_str, cui_vt *
     cui__mark_interactive(ui, leaf, CUI_IF_FOCUSABLE);
     cui__vt_paint *p = (cui__vt_paint *)cui__frame_alloc(ui, sizeof *p);
     memset(p, 0, sizeof *p);
+    p->history_shift = st->off == st->history_top ? st->history_shift : 0;
     p->v = v; p->cw = cw; p->lh = lh; p->size = size; p->padx = padx; p->pady = pady; p->off = st->off;
     p->focused = focused; p->show_cursor = true; p->shape = v->cursor_shape;
     p->glyphs = o->glyphs; p->italic = o->italic;
@@ -2877,7 +2891,7 @@ static cui_vt_result cui__vt_view_body(cui_ctx *ui, const char *id_str, cui_vt *
             cui_request_wakeup(ui, (float)left + 0.002f);           /* the live screen shows again even if nothing else asks for a frame */
         }
     }
-    if (v->x) p->pics = cui__vt_pic_view(ui, id, v, st->off, p->snap != NULL);   /* textures for the rows of picture on screen */
+    if (v->x) p->pics = cui__vt_pic_view(ui, id, v, st->off, p->snap != NULL, p->history_shift < 0 && p->off > 0);   /* textures for the rows of picture on screen */
     p->links = o->links; p->lk = lk;
     p->marks = o->marks && v->mk;
     ln->paint = cui__paint_vt;

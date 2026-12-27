@@ -136,6 +136,7 @@ cui_id cui__make_id_at(cui_ctx *ui, const char *str, int depth);   /* cui_make_i
 /* ---- animation ---- */
 typedef struct cui_spring { float x, v; } cui_spring;
 float cui__spring(cui_ctx *ui, cui_spring *s, float target, float duration, float bounce);
+void cui__sync_motion(cui_ctx *ui);
 double cui__glide_step(cui_ctx *ui, double from, double to, float *speed);
 float cui__tween(cui_ctx *ui, float *x, float target, float duration);   /* exponential approach */
 #define CUI_SPRING_SMOOTH 0.40f, 0.0f
@@ -493,7 +494,7 @@ typedef struct cui_scroll_state {
     float content_w, content_h; /* from last layout */
     float view_w, view_h;
     float bar_t;                /* scrollbar visibility 0..1 */
-    float wheel_v;              /* wheel velocity in points/s */
+    float wheel_v, wheel_vx;              /* wheel velocity in points/s */
     double last_activity;
     bool drag_y, drag_x;
     float drag_grab;
@@ -592,7 +593,7 @@ void cui__vt_pic_pushed(cui_vt *v, int slot);     /* the main screen's row in sl
 void cui__vt_pic_trim_sb(cui_vt *v);              /* scrollback lines were dropped or cleared */
 void cui__vt_pic_drop_screen(cui_vt *v, int scr);
 void cui__vt_x_resize(cui_vt *v, int scr, const uint16_t *old_map, int old_rows, int cols, int rows);
-const cui__vt_pic_draw *cui__vt_pic_view(cui_ctx *ui, cui_id id, const cui_vt *v, int off, bool frozen);   /* per visible row, valid this frame; NULL: none */
+const cui__vt_pic_draw *cui__vt_pic_view(cui_ctx *ui, cui_id id, const cui_vt *v, int off, bool frozen, bool extra);   /* per visible row, valid this frame; NULL: none */
 uint32_t cui__vt_pic_px(const cui_vt *v, int row, int px, int py);   /* tests: a picture pixel (r | g << 8 | b << 16 | a << 24) */
 /* Find in the scrollback (cui_vt_find.c, cui_vt_find and friends). Rows are counted as the view counts them: sb_total + y for
  * the live screen, older rows smaller. */
@@ -931,6 +932,10 @@ struct cui_ctx {
     float step;                /* the step of transitions: dt, or at most one 60 Hz frame after a rest */
     bool smooth_motion;
     bool precise_wheel;
+    bool system_reduced, motion_suppressed;
+    float saved_motion;
+    cui_scroll_motion horizontal_glide;
+    cui_id horizontal_owner;
     bool wanted_frame;         /* the last frame asked for the next one: the time since is no rest */
     uint64_t frame;
     bool in_frame;

@@ -528,6 +528,23 @@ CUI_API void cui_set_middle_autoscroll(cui_ctx *ui, bool on);
 /* Optional continuous springs and wheel scrolling. Off by default. Direct
  * manipulation and reduced motion always take precedence. */
 CUI_API void cui_set_smooth_motion(cui_ctx *ui, bool on);
+
+/* Zero-initialize one track per axis. Call once per visible frame, with the
+ * current offset, signed movement in points (zero between events), and limit.
+ * External jumps and direct manipulation cancel outstanding movement. */
+typedef struct {
+    double position, target;
+    uint64_t frame;
+    unsigned typed;
+    float velocity;
+} cui_scroll_motion;
+CUI_API double cui_scroll_advance(cui_ctx *ui, cui_scroll_motion *axis, double position, double delta, double limit);
+
+/* Call every frame, including when hidden. Returns the visible fraction, 0..1.
+ * The initial frame, disabled motion and discontinuous frames snap to target. */
+typedef struct { uint64_t frame; float value, velocity; } cui_reveal_motion;
+CUI_API float cui_reveal_step(cui_ctx *ui, cui_reveal_motion *track, bool visible);
+
 CUI_API bool cui_middle_autoscroll_active(cui_ctx *ui);   /* the marker is up (for tests and status lines) */
 /* Layer cache, off by default. On, a popover, menu, dialog, sheet or command palette that is
  * opening or closing is drawn as a group (cui_draw_data.groups): the software renderer draws

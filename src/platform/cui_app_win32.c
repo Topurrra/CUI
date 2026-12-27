@@ -233,10 +233,32 @@ int cui__plat_system_dark(void) {
     return value == 0 ? 1 : 0;
 }
 
+/* The message source API is optional on older Windows versions. A native
+ * touchpad can send integral deltas during the same gesture as fractional ones. */
+typedef struct { int device, origin; } cui__win32_source;
+typedef BOOL (WINAPI *cui__win32_source_fn)(cui__win32_source *);
+static cui__win32_source_fn cui__win32_message_source;
+
+static void cui__win32_wheel(cui_ctx *ui, float dx, float dy) {
+    cui__win32_source source;
+    if (ui->smooth_motion && cui__win32_message_source && cui__win32_message_source(&source) &&
+        source.device == 0x10 /* IMDT_TOUCHPAD */) ui->precise_wheel = true;
+    cui_input_scroll(ui, dx, dy);
+}
+
+static void cui__win32_motion(cui_ctx *ui) {
+    BOOL enabled = TRUE;
+    if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0)) {
+        ui->system_reduced = !enabled;
+        cui__sync_motion(ui);
+    }
+}
+
 static void cui__win32_dpi_awareness(void) {
     HMODULE user32 = GetModuleHandleW(L"user32.dll");
     PFN_SetProcessDpiAwarenessContext ctx = user32 ? (PFN_SetProcessDpiAwarenessContext)(void *)GetProcAddress(user32, "SetProcessDpiAwarenessContext") : NULL;
     if (user32) {
+        cui__win32_message_source = (cui__win32_source_fn)(void *)GetProcAddress(user32, "GetCurrentInputMessageSource");
         cui__GetDpiForWindow = (PFN_GetDpiForWindow)(void *)GetProcAddress(user32, "GetDpiForWindow");
         cui__AdjustWindowRectExForDpi = (PFN_AdjustWindowRectExForDpi)(void *)GetProcAddress(user32, "AdjustWindowRectExForDpi");
         cui__GetSystemMetricsForDpi = (PFN_GetSystemMetricsForDpi)(void *)GetProcAddress(user32, "GetSystemMetricsForDpi");
@@ -1347,7 +1369,7 @@ static LRESULT CALLBACK cui__win32_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
         return 0;
     }
     case WM_MOUSEWHEEL:
-        cui_input_scroll(ui, 0, (float)GET_WHEEL_DELTA_WPARAM(wp) / (float)WHEEL_DELTA);
+        cui__win32_wheel(ui, 0, (float)GET_WHEEL_DELTA_WPARAM(wp) / (float)WHEEL_DELTA);
         return 0;
     case WM_DROPFILES: {
         HDROP drop = (HDROP)wp;
@@ -1359,7 +1381,7 @@ static LRESULT CALLBACK cui__win32_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
         return 0;
     }
     case WM_MOUSEHWHEEL:
-        cui_input_scroll(ui, -(float)GET_WHEEL_DELTA_WPARAM(wp) / (float)WHEEL_DELTA, 0);
+        cui__win32_wheel(ui, -(float)GET_WHEEL_DELTA_WPARAM(wp) / (float)WHEEL_DELTA, 0);
         return 0;
     case WM_KEYDOWN: case WM_SYSKEYDOWN: case WM_KEYUP: case WM_SYSKEYUP: {
         bool down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
@@ -1413,6 +1435,7 @@ static LRESULT CALLBACK cui__win32_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
         if (w && LOWORD(lp) == HTCLIENT) { SetCursor(w->cursors[w->cursor]); return TRUE; }
         break;
     case WM_SETTINGCHANGE:
+        cui__win32_motion(ui);
         if (app->desc.follow_system_theme && lp && lstrcmpW((LPCWSTR)lp, L"ImmersiveColorSet") == 0) {
             int dark = cui__plat_system_dark();
             if (dark >= 0) {
@@ -1582,6 +1605,7 @@ bool cui__plat_init(cui_app *app) {
     pi.window_frame = cui__app_window_frame;
     pi.window_button = cui__app_window_button;
     cui_set_platform(app->ui, &pi);
+    cui__win32_motion(app->ui);
     app->backdrop.apply = cui__win32_set_backdrop;
     app->set_custom_title_bar = cui__win32_set_custom_title_bar;
     app->sw_surface = cui__win32_sw_surface;

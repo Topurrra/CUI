@@ -1098,7 +1098,7 @@ static const cui__vtp_slice *cui__vtp_row_slice(const cui_vt *v, const cui__vt_x
     return NULL;
 }
 
-const cui__vt_pic_draw *cui__vt_pic_view(cui_ctx *ui, cui_id id, const cui_vt *v, int off, bool frozen) {
+const cui__vt_pic_draw *cui__vt_pic_view(cui_ctx *ui, cui_id id, const cui_vt *v, int off, bool frozen, bool extra) {
     const cui__vt_x *x = cui__vt_ext(v);
     if (!x->ever) return NULL;                              /* never a picture: no state, no work */
     cui_id sid = id ^ 0x51C5E1u;
@@ -1107,18 +1107,19 @@ const cui__vt_pic_draw *cui__vt_pic_view(cui_ctx *ui, cui_id id, const cui_vt *v
     if (w->owner != v || w->nonce != x->nonce) { cui__vtp_view_clear(ui, w); w->owner = v; w->nonce = x->nonce; }
     cui__vt_info in;
     cui__vt_get_info(v, &in);
-    if (w->last_rows != in.rows) {
+    int visible = in.rows + (int)extra;
+    if (w->last_rows != visible) {
         cui__free(ui, w->last);
-        w->last = (cui__vt_pic_draw *)cui__alloc(ui, sizeof *w->last * (size_t)in.rows);
-        w->last_rows = w->last ? in.rows : 0;
-        if (w->last) memset(w->last, 0, sizeof *w->last * (size_t)in.rows);
+        w->last = (cui__vt_pic_draw *)cui__alloc(ui, sizeof *w->last * (size_t)visible);
+        w->last_rows = w->last ? visible : 0;
+        if (w->last) memset(w->last, 0, sizeof *w->last * (size_t)visible);
         frozen = false;
     }
     if (frozen) return w->last;                             /* textures are neither made nor freed while the old screen shows */
     if (!w->last) return NULL;
     for (int i = 0; i < w->n; i++) w->t[i].used = false;
     bool any = false;
-    for (int y = 0; y < in.rows; y++) {
+    for (int y = 0; y < visible; y++) {
         cui__vt_pic_draw *d = &w->last[y];
         memset(d, 0, sizeof *d);
         const cui__vtp_slice *s = cui__vtp_row_slice(v, x, &in, (int64_t)in.sb_total - off + y);

@@ -1249,6 +1249,14 @@ int cui__scroll_begin_ex(cui_ctx *ui, cui_id id, const cui_box *box, bool horizo
             ui->scroll_dy = 0;
         }
         if (dx != 0 && horizontal && max_x > 0) {
+            if (ui->smooth_motion) {
+                if ((st->tx - st->x) * dx > 0 || ui->precise_wheel || ui->autoscroll.active) {
+                    st->tx = st->x;
+                    st->wheel_vx = 0;
+                }
+                if (ui->precise_wheel || ui->autoscroll.active)
+                    st->x = cui__clampf(st->tx - dx * line, 0, max_x);
+            }
             st->tx -= dx * line;
             st->last_activity = ui->time;
             if (sideways) ui->scroll_dy = 0;
@@ -1283,7 +1291,12 @@ int cui__scroll_begin_ex(cui_ctx *ui, cui_id id, const cui_box *box, bool horizo
         st->wheel_v = 0;
         cui__tween(ui, &st->y, st->ty, 0.14f);
     }
-    cui__tween(ui, &st->x, st->tx, 0.14f);
+    if (ui->smooth_motion)
+        st->x = (float)cui__glide_step(ui, st->x, st->tx, &st->wheel_vx);
+    else {
+        st->wheel_vx = 0;
+        cui__tween(ui, &st->x, st->tx, 0.14f);
+    }
     /* snap when close; far down a long list a float can't step by less than its ulp
      * (0.25 px past 2 million), so a fixed 0.25 px threshold could leave it animating forever */
     if (fabsf(st->y - st->ty) < CUI_MAX(0.25f, fabsf(st->ty) * 1e-6f)) st->y = st->ty;

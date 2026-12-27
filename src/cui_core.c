@@ -747,7 +747,7 @@ void cui_input_mouse_button(cui_ctx *ui, cui_mouse_button b, bool down) {
 void cui_input_scroll(cui_ctx *ui, float dx, float dy) {
     const cui_input_event event = { .kind = CUI_INPUT_SCROLL, .delta = {dx, dy} };
     if (cui__input_handled(ui, &event)) return;
-    if (ui->smooth_motion && dy != truncf(dy)) ui->precise_wheel = true;
+    if (ui->smooth_motion && (dy != truncf(dy) || dx != truncf(dx))) ui->precise_wheel = true;
     ui->scroll_dx += dx;
     ui->scroll_dy += dy;
     cui__poke(ui);
@@ -1228,9 +1228,20 @@ void cui__mark_interactive(cui_ctx *ui, int node, int flags) {
 /* Animation                                                                */
 /* ------------------------------------------------------------------------ */
 
+void cui__sync_motion(cui_ctx *ui) {
+    bool suppress = ui->smooth_motion && ui->system_reduced;
+    if (ui->motion_suppressed == suppress) return;
+    if (suppress) ui->saved_motion = ui->theme.motion;
+    ui->motion_suppressed = suppress;
+    ui->theme.motion = ui->target_theme.motion = suppress || ui->reduced_motion ? 0 : ui->saved_motion;
+    cui_request_redraw(ui);
+}
+
 void cui_set_smooth_motion(cui_ctx *ui, bool on) {
     if (!ui || ui->smooth_motion == on) return;
     ui->smooth_motion = on;
+    cui__sync_motion(ui);
+    ui->horizontal_owner = 0;
     ui->glide.id = 0;
     cui_request_redraw(ui);
 }
@@ -1261,6 +1272,41 @@ double cui__glide_step(cui_ctx *ui, double from, double to, float *speed) {
     *speed = s.v;
     ui->animating = true;
     return to + s.x;
+}
+
+double cui_scroll_advance(cui_ctx *ui, cui_scroll_motion *axis, double position, double delta, double limit) {
+    if (limit < 0) limit = 0;
+    bool direct = !ui->smooth_motion || ui->theme.motion <= 0 || ui->autoscroll.active ||
+                  ui->mdown[0] || ui->mpressed[1] || ui->prev_modal.id || ui->precise_wheel;
+    if (direct || !axis->frame || axis->frame + 1 != ui->frame || axis->typed != ui->typed_seq ||
+        axis->position != position || (axis->target - position) * delta < 0) {
+        axis->target = position;
+        axis->velocity = 0;
+    }
+    axis->frame = ui->frame;
+    axis->typed = ui->typed_seq;
+    axis->target = CUI_CLAMP(axis->target + delta, 0.0, limit);
+    position = CUI_CLAMP(position, 0.0, limit);
+    axis->position = direct ? axis->target : cui__glide_step(ui, position, axis->target, &axis->velocity);
+    return axis->position;
+}
+
+float cui_reveal_step(cui_ctx *ui, cui_reveal_motion *track, bool visible) {
+    float goal = visible ? 1.0f : 0.0f;
+    if (!ui->smooth_motion || ui->theme.motion <= 0 || !track->frame || track->frame + 1 != ui->frame) {
+        track->value = goal;
+        track->velocity = 0;
+    } else if (track->value != goal) {
+        /* Reversing the reveal should respond immediately. */
+        cui_spring s = { track->value, track->velocity * (goal - track->value) > 0 ? track->velocity : 0 };
+        cui__advance_spring(&s, goal, (visible ? 41.0f : 50.0f) / ui->theme.motion, 0, ui->step);
+        track->value = cui__clampf(s.x, 0, 1);
+        track->velocity = s.v;
+        if (fabsf(goal - track->value) < 0.002f) { track->value = goal; track->velocity = 0; }
+        else ui->animating = true;
+    }
+    track->frame = ui->frame;
+    return track->value;
 }
 
 float cui__spring(cui_ctx *ui, cui_spring *s, float target, float duration, float bounce) {

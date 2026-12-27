@@ -126,7 +126,8 @@ bool cui__popup_begin(cui_ctx *ui, cui_id id, cui_id anchor, int placement, floa
         }
     }
     float target = p->open ? 1.0f : 0.0f;
-    if (p->open) cui__spring(ui, &p->s, target, CUI__SPRING_ENTER);
+    if (ui->smooth_motion) cui__spring(ui, &p->s, target, p->open ? 0.16f : 0.11f, 0);
+    else if (p->open) cui__spring(ui, &p->s, target, CUI__SPRING_ENTER);
     else cui__spring(ui, &p->s, target, CUI__SPRING_EXIT);
     if (!p->open && p->s.x <= 0.01f) { p->s.x = 0; p->s.v = 0; return false; }
     float t = cui__clampf(p->s.x, 0, 1);
@@ -158,7 +159,7 @@ bool cui__popup_begin(cui_ctx *ui, cui_id id, cui_id anchor, int placement, floa
     n->max_h = CUI_MAX(ui->vh - 16, 120.0f);
     n->flags |= CUI_NF_CLIP;
     n->opacity = t;
-    n->scale = CUI__ENTER_SCALE + (1.0f - CUI__ENTER_SCALE) * t;
+    n->scale = ui->smooth_motion ? 1.0f : CUI__ENTER_SCALE + (1.0f - CUI__ENTER_SCALE) * t;
     bool up = placement >= CUI_PLACE_TOP_START && placement <= CUI_PLACE_TOP_END;
     n->ty = (1.0f - t) * (up ? 6.0f : -6.0f);
     cui__popup_build *b = &ui->pb_stack[ui->pb_depth < 16 ? ui->pb_depth : 15];
@@ -691,7 +692,7 @@ static void cui__tooltip_render(cui_ctx *ui) {
     n->radius = CUI_CORNERS(CUI__R_ITEM(ui));
     n->pad[0] = n->pad[2] = 5; n->pad[1] = n->pad[3] = 9;
     n->opacity = t;
-    n->scale = CUI__ENTER_SCALE + (1.0f - CUI__ENTER_SCALE) * t;
+    n->scale = ui->smooth_motion ? 1.0f : CUI__ENTER_SCALE + (1.0f - CUI__ENTER_SCALE) * t;
     n->tx = tt->ox.x;
     n->ty = (1 - t) * 3 + tt->oy.x;
     n->max_w = 280;
@@ -895,7 +896,9 @@ static bool cui__modal_begin(cui_ctx *ui, cui_id id, const char *title, bool *op
     if (!is_open && st->was_open) cui__modal_return_focus(ui, id, st->opener);
     st->was_open = is_open;
     float target = is_open ? 1.0f : 0.0f;
-    if (is_open) {
+    if (ui->smooth_motion) {
+        cui__spring(ui, &st->t, target, is_open ? (kind == 0 ? 0.20f : 0.26f) : 0.14f, 0);
+    } else if (is_open) {
         if (kind == 0) cui__spring(ui, &st->t, target, CUI__SPRING_DIALOG);
         else cui__spring(ui, &st->t, target, 0.42f, 0.0f);   /* sheets travel the height of the screen */
     } else cui__spring(ui, &st->t, target, CUI__SPRING_EXIT);
@@ -949,7 +952,7 @@ static bool cui__modal_begin(cui_ctx *ui, cui_id id, const char *title, bool *op
         pn->max_h = ui->vh - 48;
         if (st->h > 0) { pn->h = CUI_PX(st->h); pn->flags |= CUI_NF_CLIP; }
         pn->opacity = t;
-        pn->scale = CUI__ENTER_SCALE + (1.0f - CUI__ENTER_SCALE) * t;
+        pn->scale = ui->smooth_motion ? 1.0f : CUI__ENTER_SCALE + (1.0f - CUI__ENTER_SCALE) * t;
         /* a moved dialog is laid out where it is drawn, so what is in it reads
            the pointer against its own rectangle */
         pn->move_x = st->dx; pn->move_y = st->dy;
@@ -1835,7 +1838,8 @@ int cui_command_palette(cui_ctx *ui, bool *open, const cui_command *cmds, int co
     bool is_open = open && *open;
     if (is_open && !st->was_open) { st->query[0] = 0; st->highlight = 0; }
     st->was_open = is_open;
-    if (is_open) cui__spring(ui, &st->t, 1.0f, CUI__SPRING_ENTER);
+    if (ui->smooth_motion) cui__spring(ui, &st->t, is_open ? 1.0f : 0.0f, is_open ? 0.16f : 0.11f, 0);
+    else if (is_open) cui__spring(ui, &st->t, 1.0f, CUI__SPRING_ENTER);
     else cui__spring(ui, &st->t, 0.0f, CUI__SPRING_EXIT);
     if (!is_open && st->t.x <= 0.01f) { st->t.x = 0; st->t.v = 0; return -1; }
     float t = cui__clampf(st->t.x, 0, 1);
@@ -1867,7 +1871,7 @@ int cui_command_palette(cui_ctx *ui, bool *open, const cui_command *cmds, int co
     pn->elevation = CUI_ELEVATION_FLOATING;
     pn->flags |= CUI_NF_HIT_OPAQUE | CUI_NF_CLIP | CUI_NF_LAYER;
     pn->opacity = t;
-    pn->scale = CUI__ENTER_SCALE + (1.0f - CUI__ENTER_SCALE) * t;
+    pn->scale = ui->smooth_motion ? 1.0f : CUI__ENTER_SCALE + (1.0f - CUI__ENTER_SCALE) * t;
     pn->ty = (1 - t) * -8;
     cui__open(ui, panel);
     /* search */

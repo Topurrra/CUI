@@ -372,7 +372,8 @@ cui_theme *cui_theme_get(cui_ctx *ui) { return &ui->theme; }
 
 void cui_set_reduced_motion(cui_ctx *ui, bool reduced) {
     ui->reduced_motion = reduced;
-    ui->theme.motion = reduced ? 0.0f : 1.0f;
+    if (ui->motion_suppressed) ui->saved_motion = reduced ? 0.0f : 1.0f;
+    ui->theme.motion = reduced || ui->motion_suppressed ? 0.0f : 1.0f;
     ui->target_theme.motion = ui->theme.motion;
 }
 
