@@ -54,6 +54,27 @@ int main(int argc, char **argv) {
     cui_vec2 size = cui_viewport_size(ui);
     cui_color color = { 255, 0, 255, 255 };
     cui_draw_rect(ui, (cui_rect){ -2, -2, size.x + 4, size.y + 4 }, (cui_corners){ 0 }, color);
+    cui_texture image = 0;
+    if (gpu) {
+        /* Force a backlog submission, then sample the first large image after
+         * the CPU source is gone. Both later captures must see the same pixels. */
+        size_t n = (size_t)2048 * 2048;
+        cui_color *rgba = malloc(n * sizeof *rgba);
+        color = (cui_color){ 0, 255, 0, 255 };
+        if (rgba) {
+            for (size_t i = 0; i < n; ++i) rgba[i] = color;
+            image = cui_image_create(ui, 2048, 2048, rgba);
+            cui_texture extra = cui_image_create(ui, 512, 512, rgba);
+            free(rgba);
+            if (extra) cui_image_destroy(ui, extra);
+            if (!extra || !image) { cui_app_destroy(app); return 1; }
+        } else {
+            cui_app_destroy(app);
+            return 1;
+        }
+        cui_draw_image(ui, image, (cui_rect){ -2, -2, size.x + 4, size.y + 4 },
+                       (cui_rect){ 0, 0, 1, 1 }, (cui_corners){ 0 }, CUI_RGB(0xFFFFFF));
+    }
     cui_app_quit(app);
     cui_app_frame(app);
 
@@ -70,6 +91,7 @@ int main(int argc, char **argv) {
     printf("%s %s screenshot (%dx%d): first capture %s, capture after clearing buffer %s\n",
            cui_app_backend(app), backend, w, h, first ? "ok" : "FAILED", second ? "ok" : "FAILED");
     free(pixels);
+    if (image) cui_image_destroy(ui, image);
     cui_app_destroy(app);
     return first && second ? 0 : 1;
 }

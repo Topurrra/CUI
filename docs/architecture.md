@@ -38,6 +38,8 @@ The spring advances from the current position and velocity using elapsed time. O
 
 On Windows, build with `CUI_D3D12=ON`. Request `CUI_RENDERER_GPU` and set `cui_app_desc.low_latency_gpu` to prefer one queued frame on a display reporting 24 through 120 Hz at startup. With vsync this uses two buffers. Unknown and higher refresh rates keep three buffers with two frames available to queue. Existing callers of `cui_gpu_create` retain the original queue. A direct renderer client can call `cui_gpu_create_d3d12` to choose explicitly.
 
+The D3D12 renderer starts each rolling upload buffer at 320 KiB. New textures of 1 MiB or more including row padding use separate staging resources retired on the command list's fence. This keeps a single large picture from permanently enlarging the buffers for vertices and glyph updates. Their bytes still count toward the minimized-window backlog limit. The renderer checks completed releases again after the existing presentation wait in case the window goes idle.
+
 For a controlled comparison, set `CUI_D3D12_LATENCY` to `1` or `2` in the test process. The frame-latency waitable object paces submissions. An alertable completion no longer ends that wait early. Presentation probes start after command submission. These timestamps cover the application side of presentation and do not measure display scanout.
 
 The renderer resolves DXGI, Direct3D 12 and the shader compiler from the system directory on demand. Failure during initialization returns control to the existing renderer selection path. The app can check `cui_app_is_gpu` after creation. A device reset during an active session still requires recreating the window.

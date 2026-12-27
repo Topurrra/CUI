@@ -124,6 +124,7 @@ struct cui_gpu_renderer {
     cui__d3d12_buffer upload[CUI__T12_FRAMES];
     ID3D12GraphicsCommandList *list;
     bool open;
+    size_t texture_bytes;             /* dedicated uploads in the open list */
     int frame;                        /* the allocator being recorded */
     ID3D12Fence *fence;
     uint64_t fence_value;             /* the last value the queue was told to signal: everything waited for is at or below it */
@@ -182,16 +183,17 @@ static void cui__d3d12_collect(cui_gpu_renderer *r, bool all) {
 }
 
 /* releases obj (and frees the texture slot) after what is recorded so far has run */
-static void cui__d3d12_release_later(cui_gpu_renderer *r, IUnknown *obj, int slot) {
+static bool cui__d3d12_release_later(cui_gpu_renderer *r, IUnknown *obj, int slot) {
     if (r->later_count == r->later_cap) {
         int cap = r->later_cap ? r->later_cap * 2 : 64;
         cui__d3d12_later *grown = realloc(r->later, (size_t)cap * sizeof *grown);
-        if (!grown) return;   /* out of memory: commands recorded and not yet run may use it, so it is left alive */
+        if (!grown) return false;
         r->later = grown;
         r->later_cap = cap;
     }
     cui__d3d12_later l = { obj, r->fence_value + 1, slot };
     r->later[r->later_count++] = l;
+    return true;
 }
 
 /* The open command list, opened on the next allocator once its last submission is done. NULL
@@ -206,6 +208,7 @@ static ID3D12GraphicsCommandList *cui__d3d12_cmd(cui_gpu_renderer *r) {
             return NULL;
         }
         r->upload[f].used = 0;
+        r->texture_bytes = 0;
         r->open = true;
     }
     return r->list;
@@ -240,7 +243,7 @@ static void cui__d3d12_idle(cui_gpu_renderer *r) {
  * shows no frames (minimized) would let it pile up without end: past this much, it is run now.
  * Only between texture calls, never while a frame is recorded. */
 static void cui__d3d12_flush_backlog(cui_gpu_renderer *r) {
-    bool uploads = r->open && r->upload[r->frame].used > ((size_t)16 << 20);
+    bool uploads = r->open && r->texture_bytes + r->upload[r->frame].used > ((size_t)16 << 20);
     if (r->lost || (!uploads && r->later_count < 256)) return;
     cui__d3d12_cmd(r);
     cui__d3d12_submit(r);
@@ -284,11 +287,15 @@ static uint8_t *cui__d3d12_upload(cui_gpu_renderer *r, size_t bytes, size_t alig
     cui__d3d12_buffer *u = &r->upload[r->frame];
     size_t at = (u->used + align - 1) & ~(align - 1);
     if (!u->res || at + bytes > u->cap) {
-        size_t cap = u->cap ? u->cap * 2 : (size_t)1 << 20;
+        /* A 512-square R8 atlas and the initial icons fit in five 64 KiB blocks. */
+        size_t cap = u->cap ? u->cap * 2 : (size_t)320 << 10;
         while (cap < bytes) cap *= 2;
         cui__d3d12_buffer grown;
         if (!cui__d3d12_buffer_make(r, &grown, cap, D3D12_HEAP_TYPE_UPLOAD)) return NULL;
-        if (u->res) cui__d3d12_release_later(r, (IUnknown *)u->res, -1);   /* what the list already uses from it stays */
+        if (u->res && !cui__d3d12_release_later(r, (IUnknown *)u->res, -1)) {
+            CUI__REL(grown.res);
+            return NULL;   /* the open list still owns the old buffer */
+        }
         *u = grown;
         at = 0;
     }
@@ -307,8 +314,24 @@ static bool cui__d3d12_tex_upload(cui_gpu_renderer *r, cui__d3d12_tex *t, int x,
     UINT pitch = (UINT)((w * t->bpp + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) & ~(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1));
     ID3D12Resource *src = NULL;
     size_t offset = 0;
-    uint8_t *p = cui__d3d12_upload(r, (size_t)pitch * (size_t)h, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT, NULL, &src, &offset);
-    if (!p) return false;   /* no memory for the pixels */
+    size_t bytes = (size_t)pitch * (size_t)h;
+    uint8_t *p;
+    if (fresh && bytes >= ((size_t)1 << 20)) {
+        /* A large picture is copied once. Keeping it in the rolling buffer would
+         * also grow the next vertex upload, sometimes to twice the image size. */
+        cui__d3d12_buffer picture;
+        if (!cui__d3d12_cmd(r) || !cui__d3d12_buffer_make(r, &picture, bytes, D3D12_HEAP_TYPE_UPLOAD)) return false;
+        if (!cui__d3d12_release_later(r, (IUnknown *)picture.res, -1)) {
+            CUI__REL(picture.res);
+            return false;
+        }
+        r->texture_bytes += bytes;
+        p = picture.ptr;
+        src = picture.res;
+    } else {
+        p = cui__d3d12_upload(r, bytes, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT, NULL, &src, &offset);
+        if (!p) return false;
+    }
     size_t row = (size_t)w * (size_t)t->bpp, from = stride ? (size_t)stride : row;
     for (int k = 0; k < h; k++) memcpy(p + (size_t)k * pitch, (const uint8_t *)pixels + (size_t)k * from, row);
     if (!fresh) cui__d3d12_barrier(r, t->res, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -809,6 +832,7 @@ static bool cui__d3d12_render(cui_gpu_renderer *r, const cui_draw_data *dd, void
     bool ok = cui__d3d12_read_back(r, &f, dd, rgba) && drawn && !r->lost;   /* (a capture of a frame that was not drawn, or not finished, is none) */
     /* wait until the swapchain can take another frame */
     if (!r->lost) WaitForSingleObject(r->waitable, 1000);
+    if (!r->lost && r->later_count) cui__d3d12_collect(r, false);   /* the window may now go idle */
     return ok;
 }
 
