@@ -1280,13 +1280,22 @@ double cui__glide_step(cui_ctx *ui, double from, double to, float *speed) {
     double delta = to - from;
     if (fabs(delta) <= 0.125 || ui->theme.motion <= 0.0f) { *speed = 0; return to; }
     cui_spring s = { (float)-delta, *speed * delta > 0 ? *speed : 0 };
-    cui__advance_spring(&s, 0, (ui->fluid_motion ? 29.0f : 46.0f) / ui->theme.motion, 0, ui->step);
+    float rate = (ui->fluid_motion ? 29.0f : 46.0f) / ui->theme.motion;
+    /* A new wheel stroke (including a reversal) starts moving immediately.
+     * Bound the impulse to one line. Subsequent ticks keep their momentum. */
+    if (ui->fluid_motion && s.v == 0 && ui->step > 0)
+        s.v = rate * 0.16f * cui__clampf((float)delta, -44, 44);
+    cui__advance_spring(&s, 0, rate, 0, ui->step);
     if (s.x * delta >= 0 || fabsf(s.x) <= 0.125f) { *speed = 0; return to; }
     /* Finish the decelerating tail at about one physical pixel per 75 Hz
      * refresh. Use elapsed time and keep the spring velocity for retargeting. */
     if (ui->fluid_motion && ui->step > 0 && *speed * delta > 0 && fabsf(s.v) < fabsf(*speed)) {
         float pixel = 1.0f / fmaxf(1.0f, ui->scale);
-        float left = (float)fabs(delta) - 75.0f * pixel * ui->step / ui->theme.motion;
+        /* Blend into the last pixel instead of switching speeds abruptly. */
+        float floor_step = 75.0f * pixel * ui->step / ui->theme.motion;
+        float travel = (float)fabs(delta) - fabsf(s.x);
+        float blend = cui__clampf(travel / floor_step - 0.5f, 0, 1);
+        float left = (float)fabs(delta) - floor_step * (1 + 0.5f * blend * blend);
         if (left <= 0.125f) { *speed = 0; return to; }
         if (fabsf(s.x) > left) s.x = copysignf(left, s.x);
     }

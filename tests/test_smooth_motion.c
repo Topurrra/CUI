@@ -93,6 +93,16 @@ int main(void) {
         }
     }
     ui->step = 1.0f / 120;
+    ui->step = 1.0f / 75;
+    v = 0;
+    double start = cui__glide_step(ui, 0, 44, &v);
+    CHECK(start > 4 && start < 6);
+    float saved = v;
+    double turn = cui__glide_step(ui, start, start - 44, &v);
+    CHECK(fabs(turn) < 0.001 && v < 0);
+    double repeat = cui__glide_step(ui, start, 88, &saved);
+    CHECK(repeat - start > start && repeat < 88);
+    ui->step = 1.0f / 120;
     cui_reveal_motion fluid = {0};
     CHECK(cui_reveal_step(ui, &fluid, false) == 0);
     ++ui->frame;
