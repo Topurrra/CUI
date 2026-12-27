@@ -8,7 +8,7 @@
  *   its clip rectangle as the scissor and its texture's descriptor.
  * - Drawn straight into a UNORM back buffer of a flip-model swapchain, premultiplied source
  *   over, as the OpenGL renderer blends.
- * - Paced by a waitable swapchain (3 buffers, at most 2 frames queued): after presenting, the
+ * - Paced by a waitable swapchain (2 or 3 buffers, at most 1 or 2 frames queued): after presenting, the
  *   frame waits until a buffer is free. */
 #include "../cui_internal.h"
 #include "cui/cui_render.h"
@@ -105,9 +105,17 @@ typedef struct cui__d3d12_buffer {      /* a mapped buffer */
 typedef struct cui__d3d12_tex { ID3D12Resource *res; int bpp; DXGI_FORMAT fmt; } cui__d3d12_tex;
 typedef struct cui__d3d12_later { IUnknown *obj; uint64_t fence; int slot; } cui__d3d12_later;
 
+typedef HRESULT (WINAPI *cui__dxgi_factory_fn)(UINT, REFIID, void **);
+
 struct cui_gpu_renderer {
+    HMODULE dxgi_lib, device_lib, compiler_lib;
+    pD3DCompile compile;
+    PFN_D3D12_SERIALIZE_ROOT_SIGNATURE serialize;
+    PFN_D3D12_CREATE_DEVICE create_device;
+    cui__dxgi_factory_fn factory_create;
     HWND hwnd;
     bool vsync, tearing;
+    int buffer_count;
     IDXGIFactory4 *factory;
     ID3D12Device *device;
     ID3D12CommandQueue *queue;
@@ -387,9 +395,23 @@ static void cui__d3d12_tex_destroy(void *user, cui_texture tex) {
 
 /* ---- the device ---- */
 
-static ID3DBlob *cui__d3d12_compile(const char *entry, const char *target) {
+/* Keep the software and OpenGL paths independent of the optional runtime.
+ * Resolve entry points only on a GPU request, from the system directory. */
+static bool cui__d3d12_load(cui_gpu_renderer *r) {
+    r->dxgi_lib = LoadLibraryExW(L"dxgi.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    r->device_lib = LoadLibraryExW(L"d3d12.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    r->compiler_lib = LoadLibraryExW(L"d3dcompiler_47.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!r->dxgi_lib || !r->device_lib || !r->compiler_lib) return false;
+    r->factory_create = (cui__dxgi_factory_fn)(void *)GetProcAddress(r->dxgi_lib, "CreateDXGIFactory2");
+    r->create_device = (PFN_D3D12_CREATE_DEVICE)(void *)GetProcAddress(r->device_lib, "D3D12CreateDevice");
+    r->serialize = (PFN_D3D12_SERIALIZE_ROOT_SIGNATURE)(void *)GetProcAddress(r->device_lib, "D3D12SerializeRootSignature");
+    r->compile = (pD3DCompile)(void *)GetProcAddress(r->compiler_lib, "D3DCompile");
+    return r->factory_create && r->create_device && r->serialize && r->compile;
+}
+
+static ID3DBlob *cui__d3d12_compile(cui_gpu_renderer *r, const char *entry, const char *target) {
     ID3DBlob *blob = NULL, *errors = NULL;
-    if (FAILED(D3DCompile(cui__d3d12_hlsl, sizeof cui__d3d12_hlsl - 1, "cui_d3d12", NULL, NULL, entry, target,
+    if (FAILED(r->compile(cui__d3d12_hlsl, sizeof cui__d3d12_hlsl - 1, "cui_d3d12", NULL, NULL, entry, target,
                           D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &errors)) && errors)
         fprintf(stderr, "cui: %s\n", (const char *)errors->lpVtbl->GetBufferPointer(errors));
     CUI__REL(errors);
@@ -417,7 +439,7 @@ static bool cui__d3d12_pipeline(cui_gpu_renderer *r) {
     sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     D3D12_ROOT_SIGNATURE_DESC rs = { 2, params, 1, &sampler, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT };
     ID3DBlob *blob = NULL, *errors = NULL;
-    if (FAILED(D3D12SerializeRootSignature(&rs, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &errors))) {
+    if (FAILED(r->serialize(&rs, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &errors))) {
         if (errors) fprintf(stderr, "cui: %s\n", (const char *)errors->lpVtbl->GetBufferPointer(errors));
         CUI__REL(errors);
         return false;
@@ -437,7 +459,7 @@ static bool cui__d3d12_pipeline(cui_gpu_renderer *r) {
         { "COLOR",    0, DXGI_FORMAT_R8G8B8A8_UNORM,     0, (UINT)offsetof(cui_vertex, color),        D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
         { "COLOR",    1, DXGI_FORMAT_R8G8B8A8_UNORM,     0, (UINT)offsetof(cui_vertex, border_color), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
     };
-    ID3DBlob *vs = cui__d3d12_compile("vs_main", "vs_5_0"), *ps = cui__d3d12_compile("ps_main", "ps_5_0");
+    ID3DBlob *vs = cui__d3d12_compile(r, "vs_main", "vs_5_0"), *ps = cui__d3d12_compile(r, "ps_main", "ps_5_0");
     if (vs && ps) {
         D3D12_GRAPHICS_PIPELINE_STATE_DESC d;
         memset(&d, 0, sizeof d);
@@ -481,7 +503,7 @@ static bool cui__d3d12_wanted(const WCHAR *name, const char *want) {
 }
 
 static bool cui__d3d12_device(cui_gpu_renderer *r) {
-    if (FAILED(CreateDXGIFactory2(0, &IID_IDXGIFactory4, (void **)&r->factory))) return false;
+    if (FAILED(r->factory_create(0, &IID_IDXGIFactory4, (void **)&r->factory))) return false;
     IDXGIFactory5 *f5 = NULL;
     if (SUCCEEDED(r->factory->lpVtbl->QueryInterface(r->factory, &IID_IDXGIFactory5, (void **)&f5))) {
         BOOL tear = FALSE;
@@ -496,7 +518,7 @@ static bool cui__d3d12_device(cui_gpu_renderer *r) {
             DXGI_ADAPTER_DESC1 d;
             a->lpVtbl->GetDesc1(a, &d);
             bool fits = pass == 0 ? cui__d3d12_wanted(d.Description, want) : !(d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE);
-            if (fits) D3D12CreateDevice((IUnknown *)a, D3D_FEATURE_LEVEL_11_0, &IID_ID3D12Device, (void **)&r->device);
+            if (fits) r->create_device((IUnknown *)a, D3D_FEATURE_LEVEL_11_0, &IID_ID3D12Device, (void **)&r->device);
             if (fits && r->device && pass == 0) fprintf(stderr, "cui: GPU %ls\n", d.Description);   /* (as the Vulkan renderer says which it took) */
             CUI__REL(a);
         }
@@ -531,7 +553,7 @@ static bool cui__d3d12_device(cui_gpu_renderer *r) {
 /* ---- the window ---- */
 
 static bool cui__d3d12_targets(cui_gpu_renderer *r) {
-    for (int i = 0; i < CUI__T12_BUFFERS; i++) {
+    for (int i = 0; i < r->buffer_count; i++) {
         if (FAILED(r->swapchain->lpVtbl->GetBuffer(r->swapchain, (UINT)i, &IID_ID3D12Resource, (void **)&r->buffers[i]))) { r->buffers[i] = NULL; return false; }
         r->device->lpVtbl->CreateRenderTargetView(r->device, r->buffers[i], NULL, cui__d3d12_rtv_at(r, i));
     }
@@ -548,7 +570,7 @@ static bool cui__d3d12_swapchain(cui_gpu_renderer *r) {
     desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
     desc.SampleDesc.Count = 1;
     desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    desc.BufferCount = CUI__T12_BUFFERS;
+    desc.BufferCount = (UINT)r->buffer_count;
     desc.Scaling = DXGI_SCALING_NONE;
     desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
     desc.Flags = r->flags;
@@ -558,12 +580,11 @@ static bool cui__d3d12_swapchain(cui_gpu_renderer *r) {
         FAILED(sc1->lpVtbl->QueryInterface(sc1, &IID_IDXGISwapChain3, (void **)&r->swapchain))) { CUI__REL(sc1); r->swapchain = NULL; return false; }
     CUI__REL(sc1);
     f->lpVtbl->MakeWindowAssociation(f, r->hwnd, DXGI_MWA_NO_ALT_ENTER);
-    /* frames queued ahead of the display: 2 (1 misses refreshes at 240 Hz) */
-    r->swapchain->lpVtbl->SetMaximumFrameLatency(r->swapchain, 2);
+    /* Keep a back buffer available. Vsync does not by itself bound queue depth. */
+    if (FAILED(r->swapchain->lpVtbl->SetMaximumFrameLatency(r->swapchain, (UINT)r->buffer_count - 1))) return false;
     r->waitable = r->swapchain->lpVtbl->GetFrameLatencyWaitableObject(r->swapchain);
-    if (!cui__d3d12_targets(r)) return false;
-    WaitForSingleObjectEx(r->waitable, 1000, TRUE);
-    return true;
+    if (!r->waitable || !cui__d3d12_targets(r)) return false;
+    return WaitForSingleObject(r->waitable, 1000) == WAIT_OBJECT_0;
 }
 
 void cui_gpu_destroy(cui_gpu_renderer *r) {
@@ -593,16 +614,28 @@ void cui_gpu_destroy(cui_gpu_renderer *r) {
     CUI__REL(r->fence);
     if (r->event) CloseHandle(r->event);
     CUI__REL(r->queue); CUI__REL(r->device); CUI__REL(r->factory);
+    if (r->compiler_lib) FreeLibrary(r->compiler_lib);
+    if (r->device_lib) FreeLibrary(r->device_lib);
+    if (r->dxgi_lib) FreeLibrary(r->dxgi_lib);
     free(r);
 }
 
 cui_gpu_renderer *cui_gpu_create(void *window, bool vsync) {
+    return cui_gpu_create_d3d12(window, vsync, false);
+}
+
+cui_gpu_renderer *cui_gpu_create_d3d12(void *window, bool vsync, bool low_latency) {
     if (!window) return NULL;
     cui_gpu_renderer *r = calloc(1, sizeof *r);
     if (!r) return NULL;
     r->hwnd = (HWND)window;
     r->vsync = vsync;
-    if (!cui__d3d12_device(r)) { cui_gpu_destroy(r); return NULL; }
+    r->buffer_count = vsync && low_latency ? 2 : CUI__T12_BUFFERS;
+    if (!cui__d3d12_load(r) || !cui__d3d12_device(r)) { cui_gpu_destroy(r); return NULL; }
+    /* All shader blobs are released by pipeline creation. */
+    FreeLibrary(r->compiler_lib);
+    r->compiler_lib = NULL;
+    r->compile = NULL;
     r->flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT | (r->tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0);
     if (!cui__d3d12_swapchain(r)) { cui_gpu_destroy(r); return NULL; }
     return r;
@@ -735,6 +768,7 @@ static void cui__d3d12_present(cui_gpu_renderer *r) {
     cui__d3d12_submit(r);
     if (r->lost) return;   /* (the frame was not submitted: there is nothing to present) */
     bool tear = !r->vsync && r->tearing;
+    CUI__PROBE(CUI_PROBE_PRESENT);
     HRESULT shown = r->swapchain->lpVtbl->Present(r->swapchain, r->vsync ? 1 : 0, tear ? DXGI_PRESENT_ALLOW_TEARING : 0);
     if (shown == DXGI_ERROR_DEVICE_REMOVED || shown == DXGI_ERROR_DEVICE_RESET) cui__d3d12_lose(r);
     /* so that idle waits for the present too (a resize releases the back buffers) */
@@ -774,7 +808,7 @@ static bool cui__d3d12_render(cui_gpu_renderer *r, const cui_draw_data *dd, void
     cui__d3d12_present(r);
     bool ok = cui__d3d12_read_back(r, &f, dd, rgba) && drawn && !r->lost;   /* (a capture of a frame that was not drawn, or not finished, is none) */
     /* wait until the swapchain can take another frame */
-    WaitForSingleObjectEx(r->waitable, 1000, TRUE);
+    if (!r->lost) WaitForSingleObject(r->waitable, 1000);
     return ok;
 }
 

@@ -14,8 +14,10 @@ static bool is_solid_rgba(const unsigned char *pixels, size_t len, cui_color col
     return true;
 }
 
-/** Captures the same static software frame twice into one cleared buffer. */
-int main(void) {
+/** Captures the same static frame twice into one cleared buffer. */
+int main(int argc, char **argv) {
+    bool gpu = argc == 2 && !strcmp(argv[1], "--d3d12");
+    const char *backend = gpu ? "D3D12" : "software";
     cui_app_set_sw_threads(NULL, 1);
     cui_app_set_sw_threads(NULL, 0);
 #if !defined(_WIN32) && !defined(__APPLE__)
@@ -26,11 +28,16 @@ int main(void) {
 #endif
     cui_app *app = cui_app_create(&(cui_app_desc){
         .title = "CUI screenshot test", .width = 128, .height = 96, .hidden = true,
-        .renderer = CUI_RENDERER_SOFTWARE
+        .renderer = gpu ? CUI_RENDERER_GPU : CUI_RENDERER_SOFTWARE, .low_latency_gpu = gpu
     });
     if (!app) return 1;
-    if (!cui_app_is_software(app)) {
-        fprintf(stderr, "could not start a software frame\n");
+    if (gpu && !cui_app_is_gpu(app)) {
+        puts("skip: no Direct3D 12 device");
+        cui_app_destroy(app);
+        return 77;
+    }
+    if (!gpu && !cui_app_is_software(app)) {
+        fprintf(stderr, "could not start a %s frame\n", backend);
         cui_app_destroy(app);
         return 1;
     }
@@ -38,7 +45,7 @@ int main(void) {
     cui_app_set_sw_threads(app, 1);
     cui_app_set_sw_threads(NULL, 2);
     if (!cui_app_frame(app)) {
-        fprintf(stderr, "could not start a software frame\n");
+        fprintf(stderr, "could not start a %s frame\n", backend);
         cui_app_destroy(app);
         return 1;
     }
@@ -60,8 +67,8 @@ int main(void) {
         memset(pixels, 0, len);
         second = cui_app_screenshot(app, pixels, w, h) && is_solid_rgba(pixels, len, color);
     }
-    printf("%s software screenshot (%dx%d): first capture %s, capture after clearing buffer %s\n",
-           cui_app_backend(app), w, h, first ? "ok" : "FAILED", second ? "ok" : "FAILED");
+    printf("%s %s screenshot (%dx%d): first capture %s, capture after clearing buffer %s\n",
+           cui_app_backend(app), backend, w, h, first ? "ok" : "FAILED", second ? "ok" : "FAILED");
     free(pixels);
     cui_app_destroy(app);
     return first && second ? 0 : 1;

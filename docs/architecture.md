@@ -34,6 +34,14 @@ Call `cui_set_smooth_motion(ui, true)` on each participating context. The defaul
 
 The spring advances from the current position and velocity using elapsed time. Only the remaining distance is converted to float in the editor. The context holds a single active editor trajectory. There is no extra render target, worker thread or idle animation loop. See `tests/test_smooth_motion.c` for frame-rate, reversal, long-document and reduced-motion checks.
 
+### Direct3D 12 frame queue
+
+On Windows, build with `CUI_D3D12=ON`. Request `CUI_RENDERER_GPU` and set `cui_app_desc.low_latency_gpu` to prefer one queued frame on a display reporting 24 through 120 Hz at startup. With vsync this uses two buffers. Unknown and higher refresh rates keep three buffers with two frames available to queue. Existing callers of `cui_gpu_create` retain the original queue. A direct renderer client can call `cui_gpu_create_d3d12` to choose explicitly.
+
+For a controlled comparison, set `CUI_D3D12_LATENCY` to `1` or `2` in the test process. The frame-latency waitable object paces submissions. An alertable completion no longer ends that wait early. Presentation probes start after command submission. These timestamps cover the application side of presentation and do not measure display scanout.
+
+The renderer resolves DXGI, Direct3D 12 and the shader compiler from the system directory on demand. Failure during initialization returns control to the existing renderer selection path. The app can check `cui_app_is_gpu` after creation. A device reset during an active session still requires recreating the window.
+
 ## Where things live
 
 ```

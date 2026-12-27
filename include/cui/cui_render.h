@@ -106,6 +106,10 @@ typedef struct cui_x11_window {
  * content view gets a CAMetalLayer). NULL when the device or window cannot be set up. CUI_GPU
  * set to part of an adapter's name (e.g. "nvidia") picks the GPU. */
 CUI_API cui_gpu_renderer *cui_gpu_create(void *window, bool vsync);
+#if defined(CUI_D3D12) && defined(_WIN32)
+/* Low latency uses two swap buffers and one queued frame with vsync. */
+CUI_API cui_gpu_renderer *cui_gpu_create_d3d12(void *window, bool vsync, bool low_latency);
+#endif
 CUI_API void cui_gpu_destroy(cui_gpu_renderer *r);
 CUI_API cui_renderer_iface cui_gpu_iface(cui_gpu_renderer *r);
 /* Draws and presents. */

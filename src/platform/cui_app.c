@@ -188,7 +188,19 @@ static cui_app *cui__app_create(const cui_app_desc *desc, cui_window_backdrop ba
 #endif
         const char *plat = cui__plat_name();
         if (gpu_window && (!strcmp(plat, "win32") || !strcmp(plat, "cocoa") || !strcmp(plat, "x11") || !strcmp(plat, "wayland")))
+        {
+#if defined(CUI_D3D12) && defined(_WIN32)
+            /* Leave headroom on high-refresh displays. The explicit override
+             * also lets an app compare both queues on the same monitor. */
+            double hz = d->low_latency_gpu ? cui__plat_refresh_hz(app) : 0;
+            bool quick = hz >= 24 && hz <= 120;
+            if (cui__env_is("CUI_D3D12_LATENCY", "1")) quick = true;
+            if (cui__env_is("CUI_D3D12_LATENCY", "2")) quick = false;
+            app->gpu = cui_gpu_create_d3d12(gpu_window, !d->no_vsync, quick);
+#else
             app->gpu = cui_gpu_create(gpu_window, !d->no_vsync);
+#endif
+        }
         if (!app->gpu) fprintf(stderr, "cui: the %s renderer is unavailable\n", CUI__APP_GPU_NAME);
     }
 #endif
@@ -318,6 +330,7 @@ void cui__app_request_close(cui_app *app) {
     app->close_requested = true;
     cui_request_redraw(app->ui);
 }
+bool cui_app_is_gpu(cui_app *app) { app = cui__app_or_current(app); return app && app->gpu; }
 bool cui_app_is_software(cui_app *app) { app = cui__app_or_current(app); return app && app->software; }
 void cui_app_set_sw_threads(cui_app *app, int threads) {
     app = cui__app_or_current(app);

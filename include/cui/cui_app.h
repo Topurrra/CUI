@@ -190,6 +190,8 @@ typedef struct cui_app_desc {
     /* Open fullscreen, as cui_app_fullscreen does. width and height, or placement, are what
      * cui_app_restore goes back to. Default: a window. */
     bool fullscreen;
+    /* Direct3D 12 only. Prefer a shorter presentation queue on ordinary displays. */
+    bool low_latency_gpu;
 } cui_app_desc;
 
 /* What cui_app_desc.hit_test returns. */
@@ -366,6 +368,8 @@ CUI_API bool cui_app_placement(cui_app *app, cui_window_placement *out);
  * OS setting at once, where the platform reports one. Stopping keeps the current theme, so
  * a cui_set_theme after it lasts. Later OS changes are followed on Windows and macOS. */
 CUI_API void cui_app_follow_system_theme(cui_app *app, bool follow);
+/* True for a native GPU backend (Direct3D 12, Vulkan or Metal). */
+CUI_API bool cui_app_is_gpu(cui_app *app);
 /* True when the software renderer is drawing (no usable OpenGL, or it was asked for; on
  * Windows also for the first frames of a CUI_RENDERER_AUTO app, until OpenGL is ready). */
 CUI_API bool cui_app_is_software(cui_app *app);
