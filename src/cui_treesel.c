@@ -7,7 +7,7 @@
  * Outline: selection set, input (begin), rows, resolve (end), preview. */
 #include "cui_internal.h"
 
-typedef struct { uint64_t item, parent; cui_id id; bool folder; } cui__tsv;
+typedef struct { uint64_t item, parent; cui_id id; bool folder; float virtual_top; } cui__tsv;
 
 struct cui_tree_sel_priv {
     /* the rows shown: [cur] is being built, the other is the frame before */
@@ -29,6 +29,7 @@ struct cui_tree_sel_priv {
     uint64_t click_item; int click_mods;
     uint64_t ctx_item; bool ctx;
     uint64_t focus_item;
+    cui_id keyboard_row;
 };
 
 typedef struct cui__tsel_build {
@@ -88,7 +89,13 @@ void cui_tree_sel_add(cui_tree_sel *s, uint64_t item) {
         s->items = ni; s->cap = nc;
     }
     s->items[s->count++] = item;
-    p->dirty = true;   /* the next lookup rebuilds the table */
+    /* Insert directly until the next growth. Rehashing on every addition
+     * made a large Shift range or Select All quadratic. */
+    if (p->hash && !p->dirty && s->count <= p->hash_n / 2) {
+        int h = (int)((item * 0x9E3779B97F4A7C15ull) >> 40) & (p->hash_n - 1);
+        while (p->hash[h]) h = (h + 1) & (p->hash_n - 1);
+        p->hash[h] = item;
+    } else p->dirty = true;
 }
 
 void cui_tree_sel_clear(cui_tree_sel *s) {
@@ -307,24 +314,54 @@ void cui_tree_multi_begin_ex(cui_ctx *ui, const cui_tree_multi_opts *o) {
 
 /* ---- rows ---- */
 
+static cui__tsv *tsel_append(struct cui_tree_sel_priv *p) {
+    int cur = p->cur;
+    if (p->vis_n[cur] == p->vis_cap[cur]) {
+        int nc = p->vis_cap[cur] ? p->vis_cap[cur] * 2 : 64;
+        cui__tsv *nv = realloc(p->vis[cur], (size_t)nc * sizeof *nv);
+        if (!nv) return NULL;
+        p->vis[cur] = nv; p->vis_cap[cur] = nc;
+    }
+    return &p->vis[cur][p->vis_n[cur]++];
+}
+
+void cui_tree_skip_rows(cui_ctx *ui, int count, float y, cui_tree_row_fn row, void *user) {
+    if (count <= 0) return;
+    cui_gap(ui, 31.0f * count - 1);
+    cui__tsel_build *b = ui->building.tree_multi;
+    if (!b || !b->p || !row) return;
+    bool range = (ui->mods & CUI_MOD_SHIFT) && ui->mreleased[CUI_MOUSE_LEFT];
+    if (!range && !(ui->focus && ui->focus == b->p->keyboard_row &&
+            (ui->kpressed[CUI_KEY_DOWN] || ui->kpressed[CUI_KEY_UP] ||
+            ui->kpressed[CUI_KEY_HOME] || ui->kpressed[CUI_KEY_END] || ui->kpressed[CUI_KEY_A] ||
+            ui->kpressed[CUI_KEY_F2] || ui->kpressed[CUI_KEY_DELETE]))) return;
+    for (int i = 0; i < count; ++i) {
+        cui__tsv *v = tsel_append(b->p);
+        if (!v) break;
+        const char *key = NULL, *label = NULL;
+        uint64_t item = row(user, i, &key, &label);
+        cui_push_id(ui, key);
+        cui_id id = cui_make_id(ui, label) ^ 0x7EEE0007u;
+        cui_pop_id(ui);
+        *v = (cui__tsv){item, 0, id, false, y + 31.0f * i};
+        if (ui->focus == id && cui__interact(ui, id, CUI_IF_FOCUSABLE).keyboard_focused)
+            b->p->focus_item = item;
+    }
+}
+
 bool cui__tsel_row(cui_ctx *ui, cui_id id, const cui_tree_opts *o, const char *label, bool folder, bool is_open,
                    const cui_interact *r, cui__tsel_flags *out) {
     cui__tsel_build *b = ui->building.tree_multi;
     if (!b || !b->p || !o->item) return false;
     struct cui_tree_sel_priv *p = b->p;
     memset(out, 0, sizeof *out);
-    int cur = p->cur;
-    if (p->vis_n[cur] == p->vis_cap[cur]) {
-        int nc = p->vis_cap[cur] ? p->vis_cap[cur] * 2 : 64;
-        cui__tsv *nv = realloc(p->vis[cur], (size_t)nc * sizeof *nv);
-        if (!nv) return false;
-        p->vis[cur] = nv; p->vis_cap[cur] = nc;
-    }
-    cui__tsv *v = &p->vis[cur][p->vis_n[cur]++];
+    cui__tsv *v = tsel_append(p);
+    if (!v) return false;
+    v->virtual_top = -1;
     v->item = o->item; v->parent = o->parent; v->id = id; v->folder = folder;
     out->selected = cui_tree_sel_has(b->sel, o->item);
     int mods = cui_key_mods(ui);
-    if (r->keyboard_focused) p->focus_item = o->item;
+    if (r->keyboard_focused) { p->focus_item = o->item; p->keyboard_row = id; }
     if (r->hovered && ui->mpressed[CUI_MOUSE_LEFT]) {
         p->pend = true; p->pend_item = o->item; p->pend_x = ui->mx; p->pend_y = ui->my;
         snprintf(p->pend_label, sizeof p->pend_label, "%s", label);
@@ -393,8 +430,14 @@ static void tsel_keys(cui_ctx *ui, cui__tsel_build *b) {
         s->cursor = v[to].item;
         b->res.selection_changed = true;
         ui->focus = v[to].id;
+        p->keyboard_row = ui->focus;
         ui->focus_visible = true;
-        tsel_keep_in_view(ui, b, v[to].id);
+        if (v[to].virtual_top >= 0 && b->o->scroll_id) {
+            float y = v[to].virtual_top;
+            if (to > at) y -= b->view.h - 36;
+            cui_scroll_set(ui, b->o->scroll_id, y, false);
+            cui_request_redraw(ui);
+        } else tsel_keep_in_view(ui, b, v[to].id);
     }
     if (cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_A)) {
         sel_range(s, v, n, 0, n - 1, false);

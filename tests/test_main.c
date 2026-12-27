@@ -6703,7 +6703,50 @@ static void tt_drag(cui_ctx *ui, tt_ctx *t, int from, int to, bool copy, int hov
     run(ui, build_tt, t, 2);
 }
 
+typedef struct { cui_tree_sel sel; cui_rect first; int queries; char key[32]; } window_tree;
+
+static uint64_t window_item(void *user, int i, const char **key, const char **label) {
+    window_tree *t = user;
+    ++t->queries;
+    snprintf(t->key, sizeof t->key, "file%d", i + 2);
+    *key = *label = t->key;
+    return (uint64_t)i + 2;
+}
+
+static void build_window_tree(cui_ctx *ui, void *user) {
+    window_tree *t = user;
+    cui_scroll(ui, .id="large", .width=CUI_PX(240), .height=CUI_PX(120)) {
+        cui_tree_multi_begin(ui, .sel=&t->sel, .scroll_id="large");
+        cui_tree_begin(ui, "file1", NULL, &(cui_tree_opts){.item=1,.leaf=true});
+        t->first = cui_get_rect(ui, cui_last_id(ui));
+        cui_tree_skip_rows(ui, 19999, 31, window_item, t);
+        cui_tree_multi_end(ui);
+    }
+}
+
 static void test_tree_multi(void) {
+    {
+        window_tree w = {0};
+        cui_ctx *u = new_ctx();
+        run(u, build_window_tree, &w, 3);
+        CHECK(w.queries == 0 && cui_scroll_get(u, "large").content_h == 619999);
+        cui_vec2 pt = center(w.first);
+        click_at(u, build_window_tree, &w, pt.x, pt.y);
+        cui_input_key(u, CUI_KEY_END, true, CUI_MOD_SHIFT);
+        run(u, build_window_tree, &w, 1);
+        CHECK(w.sel.count == 20000 && w.sel.cursor == 20000);
+        CHECK(cui_tree_sel_has(&w.sel, 10000) && cui_scroll_get(u,"large").target_y > 619800);
+        cui_input_key(u, CUI_KEY_END, false, 0);
+        cui_input_key(u, CUI_KEY_HOME, true, 0);
+        run(u, build_window_tree, &w, 1);
+        CHECK(w.sel.count == 1 && w.sel.cursor == 1);
+        cui_input_key(u, CUI_KEY_HOME, false, 0);
+        cui_input_key(u, CUI_KEY_A, true, CUI_MOD_CTRL);
+        run(u, build_window_tree, &w, 1);
+        CHECK(w.sel.count == 20000 && cui_tree_sel_has(&w.sel, 20000));
+        cui_tree_sel_free(&w.sel);
+        cui_destroy(u);
+    }
     printf("data: tree multi-select, drag and drop, OS drop\n");
     /* opt in only: item numbers without the wrapper draw the tree as before */
     {

@@ -1569,6 +1569,12 @@ typedef struct cui_tree_multi_result {
     uint64_t expanded;         /* a folder opened by hovering a drag over it, else 0 */
 } cui_tree_multi_result;
 CUI_API void cui_tree_multi_begin_ex(cui_ctx *ui, const cui_tree_multi_opts *opts);
+/* Reserve consecutive offscreen siblings in a multi-tree. y is the first
+ * row's top in scroll content points. The callback supplies the same pushed
+ * key and label as a live row, only when navigation needs the logical order.
+ * It runs synchronously. The caller still builds any open branches. */
+typedef uint64_t (*cui_tree_row_fn)(void *user, int index, const char **key, const char **label);
+CUI_API void cui_tree_skip_rows(cui_ctx *ui, int count, float y, cui_tree_row_fn row, void *user);
 CUI_API cui_tree_multi_result cui_tree_multi_end(cui_ctx *ui);
 
 /* List item: a selectable row with optional icon, subtitle and trailing text. */
