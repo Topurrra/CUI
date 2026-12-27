@@ -1548,16 +1548,21 @@ static const char *md_image_path(md_ctx *c, const md_img *m) {
 /* One decoded picture per file, kept in CUI state: decoded once and freed with
  * the state when nothing draws it for a few seconds. A file that failed is tried
  * again about every two seconds, in case it appears later. */
-typedef struct { bool init; cui_texture tex; int w, h; uint64_t retry; } md_img_state;
+typedef struct { bool init; cui_texture tex; int w, h; unsigned epoch; uint64_t retry; } md_img_state;
 static void md_img_free(cui_ctx *ui, void *data) {
     md_img_state *t = data;
-    cui_image_destroy(ui, t->tex);
+    if (t->epoch == ui->image_epoch) cui_image_destroy(ui, t->tex);
     t->tex = 0;
 }
 static md_img_state *md_img_tex(cui_ctx *ui, const char *path) {
     cui_id id = cui__hash(path, strlen(path), 0x1A6E5u);
     md_img_state *t = cui_state(ui, id, sizeof *t);
     cui__state_set_dtor(ui, id, md_img_free);
+    if (t->epoch != ui->image_epoch) {
+        t->epoch = ui->image_epoch;
+        t->tex = 0;
+        t->init = false;
+    }
     if (!t->tex && (!t->init || ui->frame >= t->retry)) {
         t->init = true;
         t->retry = ui->frame + 120;
@@ -1576,6 +1581,11 @@ static md_img_state *md_img_mem(md_ctx *c, const md_img *m) {
     cui_id id = cui__hash(src, (size_t)m->src_len, 0x1A6E6u);
     md_img_state *t = cui_state(ui, id, sizeof *t);
     cui__state_set_dtor(ui, id, md_img_free);
+    if (t->epoch != ui->image_epoch) {
+        t->epoch = ui->image_epoch;
+        t->tex = 0;
+        t->init = false;
+    }
     if (!t->tex) {
         int w = 0, h = 0;
         const void *px = NULL;

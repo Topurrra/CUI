@@ -6,6 +6,9 @@ What changed in CUI, newest first. Every component mentioned here runs live in t
 
 ### Added
 
+- **Windows graphics recovery.** Apps can opt in to software fallback after a Direct3D 12 failure with `cui_app_desc.gpu_reset`. Low-latency windows adapt their frame queue when the monitor or power source changes.
+- **Large trees.** Apps can omit offscreen leaf details while keeping selection, layout and keyboard navigation. Scroll areas next to a divider can leave its grab area clear.
+
 - **Windows startup.** Set `cui_app_desc.async_gpu` for an interactive software frame while Direct3D 12 starts. The worker starts after the first software presentation and handles the first two GPU frames to reduce driver memory. Probe callbacks stay on the window thread. CUI transfers textures between frames and allocates a second command allocator only when the GPU needs it.
 
 - **Native Windows builds.** Opt in to `CUI_D3D12_PRECOMPILE` to embed the vertex and pixel shaders at build time.

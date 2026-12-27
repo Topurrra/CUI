@@ -48,6 +48,18 @@ extern cui_x11_window *cui__plat_x11_window(cui_app *app) __attribute__((weak));
 extern bool cui__plat_gpu_frame(cui_app *app, int width, int height) __attribute__((weak));
 #endif
 
+#if defined(CUI_D3D12) && defined(_WIN32)
+bool cui__app_short_queue(double hz, bool battery) {
+    return battery || (hz >= 24 && hz <= 120);
+}
+
+static bool cui__app_queue_policy(cui_app *app, double hz) {
+    if (cui__env_is("CUI_D3D12_LATENCY", "1")) return true;
+    if (cui__env_is("CUI_D3D12_LATENCY", "2")) return false;
+    return app->desc.low_latency_gpu && cui__app_short_queue(hz, cui__plat_on_battery());
+}
+#endif
+
 static void cui__app_make_software(cui_app *app) {
     if (!app->sw) app->sw = cui_sw_create();
     cui_sw_set_incremental(app->sw, true);   /* only what changed is drawn again */
@@ -219,9 +231,7 @@ static cui_app *cui__app_create(const cui_app_desc *desc, cui_window_backdrop ba
             /* Leave headroom on high-refresh displays. The explicit override
              * also lets an app compare both queues on the same monitor. */
             double hz = d->low_latency_gpu ? cui__plat_refresh_hz(app) : 0;
-            bool quick = hz >= 24 && hz <= 120;
-            if (cui__env_is("CUI_D3D12_LATENCY", "1")) quick = true;
-            if (cui__env_is("CUI_D3D12_LATENCY", "2")) quick = false;
+            bool quick = cui__app_queue_policy(app, hz);
             if (d->async_gpu && !d->hidden && !app->backdrop.opt_in && !getenv("CUI_SCREENSHOT"))
                 app->gpu_start = cui__d3d12_begin(gpu_window, !d->no_vsync, quick, d->retained_gpu);
             if (!app->gpu_start) {
@@ -509,7 +519,8 @@ void cui__app_render(cui_app *app) {
         app->gpu_exchange = cui__d3d12_warming(app->gpu);
         cui_gpu_render(app->gpu, dd);
         app->gpu_exchange = false;
-        if (cui__d3d12_warming(app->gpu)) cui_request_redraw(app->ui);
+        if (cui__d3d12_warming(app->gpu) || (app->desc.gpu_reset && cui__d3d12_lost(app->gpu)))
+            cui_request_redraw(app->ui);
 #else
         cui_gpu_render(app->gpu, dd);
 #endif
@@ -572,6 +583,33 @@ void cui__app_render(cui_app *app) {
 /* A live resize can draw inside the wait, before the loop can read the worker's result. */
 static void cui__app_begin(cui_app *app) {
     if (!app->in_live_resize) cui__app_wake_reset(app);
+#if defined(CUI_D3D12) && defined(_WIN32)
+    if (app->display_changed && !app->gpu_start && !app->gpu_exchange) {
+        app->display_changed = false;
+        app->pace_frames = app->pace_fast = 0;
+        app->vsync_off = false;
+        double hz = cui__plat_refresh_hz(app);
+        app->hz = hz >= 24 && hz <= 1000 ? hz : 60;
+        app->hz_checked = cui__plat_now();
+        if (app->gpu) cui__d3d12_queue(app->gpu, cui__app_queue_policy(app, hz));
+    }
+#endif
+#if defined(CUI_D3D12) && defined(_WIN32)
+    /* Never replay a draw list with handles from another renderer. */
+    if (app->gpu && app->desc.gpu_reset && cui__d3d12_lost(app->gpu)) {
+        app->sw = cui_sw_create();
+        if (app->sw) {
+            app->gpu_exchange = true;
+            cui__app_make_software(app);
+            cui_gpu_destroy(app->gpu);
+            app->gpu = NULL;
+            app->ui->image_epoch++;
+            app->gpu_exchange = false;
+            app->force_present = true;
+            app->desc.gpu_reset(app->ui);
+        }
+    }
+#endif
     float w, h, s;
     int fw, fh;
     cui__plat_metrics(app, &w, &h, &s, &fw, &fh);
@@ -833,6 +871,9 @@ bool cui_app_screenshot(cui_app *app, void *rgba, int width, int height) {
 #endif
         bool captured = cui_gpu_render_capture(app->gpu, dd, rgba);
         app->gpu_exchange = false;
+#if defined(CUI_D3D12) && defined(_WIN32)
+        if (!captured && app->desc.gpu_reset && cui__d3d12_lost(app->gpu)) cui_request_redraw(app->ui);
+#endif
         if (!captured) return false;
         app->presented_once = true;
         app->last_present = cui__plat_now();

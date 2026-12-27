@@ -50,6 +50,14 @@ Between frames CUI uploads live textures in handle order, preserving holes, and 
 
 This path starts with one command allocator. It reuses completed work and creates another allocator on demand if a fence is still pending. Initial uploads use smaller rolling buffers and large textures can use separate staging allocations.
 
+### Device loss and images
+
+For Win32 Direct3D 12, setting `cui_app_desc.gpu_reset` opts into software fallback after startup. The callback runs on the window thread between frames. Discard every app-owned image handle without calling `cui_image_destroy` on it. Recreate images from source on demand. The font and emoji atlases and Markdown image cache refresh automatically. The software renderer remains active for this window. A null callback preserves existing behavior.
+
+### Fixed-height file trees
+
+For a fixed-width tree, `cui_tree_opts.omit_details` skips the icon and label of an offscreen leaf. Keep submitting the row for selection, drag, scrolling and keyboard navigation. Only set the flag when the caller knows the row lies outside the current viewport, including any animation. For a scroll area beside a pane splitter, `cui_scroll_opts.beside_divider` reserves the three points beyond the thumb for divider input.
+
 ### Direct3D 12 frame queue
 
 For Windows builds with `CUI_D3D12=ON`, pass `-DCUI_D3D12_PRECOMPILE=ON` to compile both shaders once on the build host. The helper and renderer share the HLSL, entry points and compiler flags. CMake generates the DXBC header in the binary directory. Deploy only the application. Manual builds, cross builds and hosts without a shader compiler retain runtime compilation. Shader errors on a host with a compiler fail the build.
@@ -60,7 +68,7 @@ Use `cui_set_probe_with_gpu_status` to additionally distinguish DXGI occlusion a
 
 Use `cui_set_probe_with_gpu_wait` to record the wait for swapchain capacity between `CUI_PROBE_GPU_WAIT` and `CUI_PROBE_GPU_READY`. Both marks occur within the existing presentation span. Continue using `cui_set_probe` for collectors with arrays sized through `CUI_PROBE_WAKE`. A queue wait measures pacing and scheduling together. It does not give the physical display time.
 
-On Windows, build with `CUI_D3D12=ON`. Request `CUI_RENDERER_GPU` and set `cui_app_desc.low_latency_gpu` to prefer one queued frame on a display reporting 24 through 120 Hz at startup. With vsync this uses two buffers. Unknown and higher refresh rates keep three buffers with two frames available to queue. Existing callers of `cui_gpu_create` retain the original queue. A direct renderer client can call `cui_gpu_create_d3d12` to choose explicitly.
+On Windows, build with `CUI_D3D12=ON`. Request `CUI_RENDERER_GPU` and set `cui_app_desc.low_latency_gpu` to prefer one queued frame on a display reporting 24 through 120 Hz, or on battery power. With vsync this uses two buffers. On AC power, unknown and higher refresh rates use three buffers with two frames available to queue. The window checks its output when it crosses monitors, the display mode changes, the system resumes or the power source changes. A change of queue depth takes effect at the next frame. The explicit latency override takes precedence. Existing callers of `cui_gpu_create` retain the original queue. A direct renderer client can call `cui_gpu_create_d3d12` to choose explicitly.
 
 The D3D12 renderer starts each rolling upload buffer at 320 KiB. New textures of 1 MiB or more including row padding use separate staging resources retired on the command list's fence. This keeps a single large picture from permanently enlarging the buffers for vertices and glyph updates. Their bytes still count toward the minimized-window backlog limit. The renderer checks completed releases again after the existing presentation wait in case the window goes idle.
 

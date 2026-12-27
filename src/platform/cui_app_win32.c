@@ -71,6 +71,7 @@ typedef struct {
     cui__win32_comp *composition;
     bool composition_retry;   /* one automatic retry per run of failed presents */
     HDC hdc;
+    HMONITOR pace_monitor;
     HGLRC glrc;
     int width, height;     /* client pixels */
     float scale;
@@ -1322,7 +1323,26 @@ static LRESULT CALLBACK cui__win32_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
         cui_request_redraw(ui);
         return 0;
     }
+    case WM_MOVE:
+        if (w && app->desc.low_latency_gpu && !IsIconic(hwnd)) {
+            HMONITOR m = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            if (w->pace_monitor && m != w->pace_monitor) app->display_changed = true;
+            w->pace_monitor = m;
+            if (app->display_changed && ui) cui_request_redraw(ui);
+        }
+        break;
+    case WM_POWERBROADCAST:
+        if (wp != PBT_APMPOWERSTATUSCHANGE && wp != PBT_APMRESUMEAUTOMATIC) break;
+        if (app->desc.low_latency_gpu && ui) {
+            app->display_changed = true;
+            cui_request_redraw(ui);
+        }
+        break;
     case WM_DISPLAYCHANGE:   /* another resolution, or a monitor less */
+        if (app->desc.low_latency_gpu && ui) {
+            app->display_changed = true;
+            cui_request_redraw(ui);
+        }
         if (w && w->full.on && !IsIconic(hwnd)) cui__win32_cover_monitor(hwnd);
         break;
     case WM_GETMINMAXINFO: {
@@ -2285,6 +2305,17 @@ bool cui__plat_present_part(cui_app *app, const void *bgra, int width, int heigh
 }
 
 double cui__plat_refresh_hz(cui_app *app) {
+    /* DWM reports the primary display. A window moved to another output
+     * needs that output's current mode, even when both have the same DPI. */
+    if (app->desc.low_latency_gpu) {
+        cui__win32 *w = cui__w(app);
+        w->pace_monitor = MonitorFromWindow(w->hwnd, MONITOR_DEFAULTTONEAREST);
+        MONITORINFOEXW mi = { .cbSize = sizeof mi };
+        DEVMODEW mode = { .dmSize = sizeof mode };
+        if (GetMonitorInfoW(w->pace_monitor, (MONITORINFO *)&mi) && !(mi.dwFlags & MONITORINFOF_PRIMARY) &&
+            EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &mode) && mode.dmDisplayFrequency >= 24)
+            return mode.dmDisplayFrequency;
+    }
     /* the compositor's rate is the real one (a 75 Hz panel reported 60 through VREFRESH) */
     cui__w32pace_get();
     if (cui__w32pace_timing) {

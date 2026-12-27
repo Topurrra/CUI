@@ -1,11 +1,17 @@
 /* Exercise a real first-frame handoff on the isolated test desktop. */
-#include <cui/cui_app.h>
+#include "../src/platform/cui_platform.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <windows.h>
 
 static DWORD owner;
+static int resets;
+static void reset_images(cui_ctx *ui) {
+    (void)ui;
+    resets++;
+    if (GetCurrentThreadId() != owner) resets = -100;
+}
 static int waits, wrong_thread;
 static void observe(void *user, cui_probe_mark mark) {
     (void)user;
@@ -37,6 +43,9 @@ int main(void) {
     cui_app_destroy(app);
     if (!available) return 77;
     d.hidden = false;
+    d.gpu_reset = reset_images;
+    if (!cui__app_short_queue(60, false) || cui__app_short_queue(144, false) ||
+        !cui__app_short_queue(144, true) || cui__app_short_queue(0, false)) return 1;
     app = cui_app_create(&d);
     if (!app) return 1;
     cui_app_destroy(app); /* close before a frame */
@@ -69,7 +78,35 @@ int main(void) {
     }
     ok = ok && waits >= 2 && !wrong_thread;
     cui_set_probe(NULL, NULL);
-    cui_image_destroy(ui,image);
+    /* Real flip-chain changes with a synthetic high-refresh/battery policy. */
+    for (int i=0; ok && i<4; ++i) {
+        cui__d3d12_queue(app->gpu, cui__app_short_queue(144, i%2 != 0));
+        ok = capture(app,image,red);
+    }
+    HWND window = cui_app_native_window(app);
+    HMONITOR initial = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+    POINT other = {GetSystemMetrics(SM_XVIRTUALSCREEN)+GetSystemMetrics(SM_CXVIRTUALSCREEN)-2, 10};
+    HMONITOR target = MonitorFromPoint(other, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi = {.cbSize = sizeof mi};
+    if (ok && target != initial && GetMonitorInfoW(target, &mi)) {
+        SetWindowPos(window, NULL, mi.rcWork.left+20, mi.rcWork.top+20, 0,0, SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOZORDER);
+        ok = capture(app,image,red) && MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST)==target;
+        puts("Secondary monitor capture checked");
+    }
+    SendMessageW(window, WM_POWERBROADCAST, PBT_APMRESUMEAUTOMATIC, 0);
+    SendMessageW(window, WM_DISPLAYCHANGE, 32, 0);
+    ok = ok && capture(app,image,red) && !app->display_changed && app->hz >= 24 && resets == 0;
+    /* No OS or driver reset. Enter the exact lost state used by Present. */
+    if (ok) {
+        cui__d3d12_lose(app->gpu);
+        ok = cui_app_frame_poll(app) && cui_app_is_software(app) && !cui_app_is_gpu(app) && resets==1;
+        if (ok) {
+            image = cui_image_create(ui,1,1,green);
+            cui_app_present(app);
+            ok = capture(app,image,green) && resets==1;
+            cui_image_destroy(ui,image);
+        }
+    }
     cui_app_destroy(app);
     puts(ok ? "Software texture, gap, GPU updates and early close passed" : "GPU texture handoff failed");
     return ok ? 0 : 1;

@@ -817,6 +817,7 @@ typedef struct cui_scroll_opts {
     bool stick_to_bottom;       /* follow the end while content grows (chat, logs): it stays at the bottom while it
                                    is at the bottom and lets go when the user scrolls up; scrolling back down to the
                                    bottom, or cui_scroll_set_bottom, takes hold again. Follows within the same frame. */
+    bool beside_divider;       /* leave the three-point gutter beyond the vertical thumb for a pane divider */
 } cui_scroll_opts;
 CUI_API void cui_scroll_begin(cui_ctx *ui, const cui_scroll_opts *opts);
 CUI_API void cui_scroll_end(cui_ctx *ui);
@@ -1497,6 +1498,7 @@ typedef struct cui_tree_opts {
     bool selected;             /* drawn with the active background and medium weight text */
     uint64_t item;             /* inside cui_tree_multi_begin: this row's number (non-zero); 0 is a plain row */
     uint64_t parent;           /* the item of the folder it is in, 0 at the top: where a drop on a file row goes */
+    bool omit_details;         /* offscreen leaf in a fixed-width tree: retain its row and interaction, omit icon and label */
 } cui_tree_opts;
 CUI_API bool cui_tree_begin(cui_ctx *ui, const char *label, bool *open, const cui_tree_opts *opts);
 CUI_API void cui_tree_end(cui_ctx *ui);

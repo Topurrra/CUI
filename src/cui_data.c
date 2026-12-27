@@ -165,6 +165,10 @@ bool cui_tree_begin(cui_ctx *ui, const char *label, bool *open, const cui_tree_o
     }
     cui__mark_interactive(ui, row, CUI_IF_FOCUSABLE);
     if (r.hovered) cui__set_cursor(ui, CUI_CURSOR_HAND);
+    if (o->leaf && o->omit_details && !r.focus_visible && !r.hovered) {
+        ui->last_id = id;   /* preserve selection, geometry, keyboard order and drag targets */
+        return false;
+    }
     cui__open(ui, row);
     if (o->leaf) cui_gap(ui, 14);
     else cui__chevron_node(ui, -CUI_PI * 0.5f + st->t.x * CUI_PI * 0.5f, 14, CUI_C(ui, TEXT_MUTED));

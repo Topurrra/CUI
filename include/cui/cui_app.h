@@ -198,6 +198,10 @@ typedef struct cui_app_desc {
      * transfer textures between frames. Software stays active on failure.
      * Off by default. Hidden and screenshot windows start synchronously. */
     bool async_gpu;
+    /* Win32 D3D12 only. Opt in to software recovery after device loss.
+     * Called on the window thread before the next frame. Forget all image
+     * handles without destroying them, then recreate from source as needed. */
+    void (*gpu_reset)(cui_ctx *ui);
 } cui_app_desc;
 
 /* What cui_app_desc.hit_test returns. */

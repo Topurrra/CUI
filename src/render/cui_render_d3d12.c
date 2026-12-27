@@ -58,7 +58,7 @@ struct cui_gpu_renderer {
     cui__dxgi_factory_fn factory_create;
     HWND hwnd;
     bool vsync, tearing, compact;
-    int buffer_count;
+    int buffer_count, desired_buffers;
     IDXGIFactory4 *factory;
     ID3D12Device *device;
     ID3D12CommandQueue *queue;
@@ -99,8 +99,19 @@ struct cui_gpu_renderer {
 /* The device is gone (a driver update, a GPU reset, the adapter taken away) or a call it cannot
  * go on without failed. Nothing recreates it: the window keeps its last picture, and the calls
  * that would use the device are not made. */
-static void cui__d3d12_lose(cui_gpu_renderer *r) {
-    if (!r->lost) fprintf(stderr, "cui: Direct3D 12 stopped (the device was lost, or it ran out of memory); the window is not drawn any more\n");
+bool cui__plat_on_battery(void) {
+    SYSTEM_POWER_STATUS power;
+    return GetSystemPowerStatus(&power) && power.ACLineStatus == 0;
+}
+
+void cui__d3d12_queue(cui_gpu_renderer *r, bool quick) {
+    r->desired_buffers = r->vsync && quick ? 2 : CUI__T12_BUFFERS;
+}
+
+bool cui__d3d12_lost(cui_gpu_renderer *r) { return r->lost; }
+
+void cui__d3d12_lose(cui_gpu_renderer *r) {
+    if (!r->lost) fprintf(stderr, "cui: Direct3D 12 stopped (the device was lost, or it ran out of memory)\n");
     r->lost = true;
 }
 
@@ -592,14 +603,16 @@ void cui_gpu_destroy(cui_gpu_renderer *r) {
     if (r->boot) { cui__d3d12_stop(r->boot); r->boot = NULL; }
     for (int i = 0; i < CUI__T12_BUFFERS; ++i) free(r->history[i].bytes);
     if (r->queue && r->fence) cui__d3d12_idle(r);
-    /* Stopped on a device that is still there (before or during that idle): work may be running
-     * that no fence value accounts for. What it uses is left alone; only the memory on this side
-     * is given back. */
+    /* If a signal failed on a still healthy device, a fresh signal covers
+     * earlier commands. Without it we cannot safely release GPU resources. */
     if (r->lost && r->device && SUCCEEDED(r->device->lpVtbl->GetDeviceRemovedReason(r->device))) {
-        free(r->later);
-        free(r->tex);
-        free(r);
-        return;
+        if (!r->queue || !r->fence || FAILED(r->queue->lpVtbl->Signal(r->queue, r->fence, r->fence_value + 1))) {
+            free(r->later);
+            free(r->tex);
+            free(r);
+            return;
+        }
+        cui__d3d12_wait(r, r->fence_value + 1);
     }
     if (r->queue && r->fence) cui__d3d12_collect(r, true);
     free(r->later);
@@ -638,7 +651,7 @@ static cui_gpu_renderer *cui__d3d12_prepare(void *window, bool vsync, bool low_l
     r->vsync = vsync;
     r->compact = compact;
     r->retained = retained;
-    r->buffer_count = vsync && low_latency ? 2 : CUI__T12_BUFFERS;
+    r->desired_buffers = r->buffer_count = vsync && low_latency ? 2 : CUI__T12_BUFFERS;
     if (!cui__d3d12_load(r) || !cui__d3d12_device(r)) { cui_gpu_destroy(r); return NULL; }
     /* All shader blobs are released by pipeline creation. */
 #ifndef CUI__HAVE_DXBC
@@ -802,11 +815,23 @@ static bool cui__d3d12_acquire(cui_gpu_renderer *r, cui__d3d12_frame *f, const c
     GetClientRect(r->hwnd, &rc);
     int cw = rc.right - rc.left, ch = rc.bottom - rc.top;
     if (cw <= 0 || ch <= 0) return false;   /* minimized */
-    if (cw != r->w || ch != r->h) {
+    if (cw != r->w || ch != r->h || r->desired_buffers != r->buffer_count) {
         cui__d3d12_invalidate(r);
         cui__d3d12_idle(r);
         for (int i = 0; i < CUI__T12_BUFFERS; i++) CUI__REL(r->buffers[i]);
-        if (FAILED(r->swapchain->lpVtbl->ResizeBuffers(r->swapchain, 0, (UINT)cw, (UINT)ch, DXGI_FORMAT_UNKNOWN, r->flags)) || !cui__d3d12_targets(r)) {
+        bool change = r->buffer_count != r->desired_buffers;
+        HRESULT resized = r->swapchain->lpVtbl->ResizeBuffers(r->swapchain, (UINT)r->desired_buffers,
+                                                               (UINT)cw, (UINT)ch, DXGI_FORMAT_UNKNOWN, r->flags);
+        if (change && SUCCEEDED(resized)) {
+            r->buffer_count = r->desired_buffers;
+            r->swapchain->lpVtbl->SetMaximumFrameLatency(r->swapchain, (UINT)r->buffer_count - 1);
+            cui__d3d12_invalidate(r);
+        } else if (change) {
+            /* A rejected queue change must leave the old mode usable. */
+            r->desired_buffers = r->buffer_count;
+            resized = r->swapchain->lpVtbl->ResizeBuffers(r->swapchain, 0, (UINT)cw, (UINT)ch, DXGI_FORMAT_UNKNOWN, r->flags);
+        }
+        if (FAILED(resized) || !cui__d3d12_targets(r)) {
             for (int i = 0; i < CUI__T12_BUFFERS; i++) CUI__REL(r->buffers[i]);
             r->w = r->h = 0;   /* (no back buffers: asked for again with the next frame, unless the device is gone) */
             if (FAILED(r->device->lpVtbl->GetDeviceRemovedReason(r->device))) cui__d3d12_lose(r);

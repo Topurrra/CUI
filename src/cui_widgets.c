@@ -1377,6 +1377,7 @@ void cui__paint_scrollbars(cui_ctx *ui, cui_node *n, cui_rect clip) {
     }
     if (max_y > 0.5f) {
         cui_rect zone = { r.x + r.w - CUI__SCROLLBAR_ZONE, r.y, CUI__SCROLLBAR_ZONE, r.h };
+        if (st->beside_divider) zone.w -= 3;   /* same inset as the thumb */
         cui__paint_add_hit(ui, n->id ^ 0x5C5C5C5Cu, cui__rect_intersect(zone, clip), CUI_NF_INTERACTIVE);
         if (st->bar_t > 0.01f) {
             float thumb_h = CUI_MAX(28.0f, r.h * r.h / st->content_h);
@@ -1411,6 +1412,7 @@ void cui_scroll_begin(cui_ctx *ui, const cui_scroll_opts *o) {
     b.gap = o->gap;
     cui_scroll_state *st = cui_state(ui, id, sizeof *st);
     st->stick = o->stick_to_bottom;
+    st->beside_divider = o->beside_divider;
     st->fade = o->fade_edges ? (cui__color_set(o->fade_color) ? cui_color_of(ui, o->fade_color) : cui__backdrop(ui)) : cui__rgba(0, 0, 0, 0);
     cui__scroll_begin_ex(ui, id, &b, o->horizontal);
 }

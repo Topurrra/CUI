@@ -504,6 +504,7 @@ typedef struct cui_scroll_state {
     cui_color fade;             /* edge fade color, alpha 0 for none */
     float pend_y;               /* cui_scroll_set waiting for the layout: resolved against this frame's max */
     bool pend, pend_instant;
+    bool beside_divider;
     bool stick, unstuck;        /* .stick_to_bottom, and whether the user has left the bottom */
     float laid_y;               /* y when last laid out, which the rectangles of last frame show */
     int vl_anchor;              /* cui_vlist (cui_vlist.c): node index + 1 of the row whose place this frame's layout
@@ -922,6 +923,7 @@ struct cui_ctx {
     int (*scriptfont_hook)(cui_ctx *ui, int what, cui_font font, uint32_t cp, int *gi);
     cui_allocator alloc;
     cui_renderer_iface renderer;
+    unsigned image_epoch;   /* cached images belong to this renderer generation */
     cui_platform_iface platform;
 
     /* viewport */
