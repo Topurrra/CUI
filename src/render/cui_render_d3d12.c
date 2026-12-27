@@ -342,7 +342,8 @@ static bool cui__d3d12_tex_upload(cui_gpu_renderer *r, cui__d3d12_tex *t, int x,
         if (!p) return false;
     }
     size_t row = (size_t)w * (size_t)t->bpp, from = stride ? (size_t)stride : row;
-    for (int k = 0; k < h; k++) memcpy(p + (size_t)k * pitch, (const uint8_t *)pixels + (size_t)k * from, row);
+    if (from == row && row == pitch) memcpy(p, pixels, bytes);
+    else for (int k = 0; k < h; k++) memcpy(p + (size_t)k * pitch, (const uint8_t *)pixels + (size_t)k * from, row);
     if (!fresh) cui__d3d12_barrier(r, t->res, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
     D3D12_TEXTURE_COPY_LOCATION dst = { 0 }, from_loc = { 0 };
     dst.pResource = t->res;
@@ -867,7 +868,11 @@ static bool cui__d3d12_render(cui_gpu_renderer *r, const cui_draw_data *dd, void
     cui__d3d12_present(r);
     bool ok = cui__d3d12_read_back(r, &f, dd, rgba) && drawn && !r->lost;   /* (a capture of a frame that was not drawn, or not finished, is none) */
     /* wait until the swapchain can take another frame */
-    if (!r->lost) WaitForSingleObject(r->waitable, 1000);
+    if (!r->lost) {
+        if (cui__probe_wait) CUI__PROBE(CUI_PROBE_GPU_WAIT);
+        WaitForSingleObject(r->waitable, 1000);
+        if (cui__probe_wait) CUI__PROBE(CUI_PROBE_GPU_READY);
+    }
     if (!r->lost && r->later_count) cui__d3d12_collect(r, false);   /* the window may now go idle */
     return ok;
 }

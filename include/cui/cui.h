@@ -230,10 +230,14 @@ CUI_API void cui_end_frame(cui_ctx *ui);
  * must be quick and must not call into CUI. One hook per process; pass NULL to remove it. */
 typedef enum cui_probe_mark {
     CUI_PROBE_BEGIN = 0, CUI_PROBE_BUILD, CUI_PROBE_LAYOUT, CUI_PROBE_PAINT, CUI_PROBE_PAINT_END,
-    CUI_PROBE_RENDER, CUI_PROBE_PRESENT, CUI_PROBE_DONE, CUI_PROBE_SLEEP, CUI_PROBE_WAKE
+    CUI_PROBE_RENDER, CUI_PROBE_PRESENT, CUI_PROBE_DONE, CUI_PROBE_SLEEP, CUI_PROBE_WAKE,
+    CUI_PROBE_GPU_WAIT, CUI_PROBE_GPU_READY
 } cui_probe_mark;
 typedef void (*cui_probe_fn)(void *user, cui_probe_mark mark);
 CUI_API void cui_set_probe(cui_probe_fn fn, void *user);
+/* Like cui_set_probe, with two extra marks around the D3D12 swapchain wait.
+ * These nest inside PRESENT and DONE. Old callbacks get no new marks. */
+CUI_API void cui_set_probe_with_gpu_wait(cui_probe_fn fn, void *user);
 
 /* How much the per-frame scratch memory holds: bytes used so far in this frame (valid after
  * cui_end_frame), its capacity, and the most it needed lately. Any of the outputs may be NULL. */

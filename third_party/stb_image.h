@@ -4724,9 +4724,11 @@ static int stbi__create_png_image_raw(stbi__png *a, stbi_uc *raw, stbi__uint32 r
    // so just check for raw_len < img_len always.
    if (raw_len < img_len) return stbi__err("not enough pixels","Corrupt PNG");
 
-   // Allocate two scan lines worth of filter workspace buffer.
-   filter_buf = (stbi_uc *) stbi__malloc_mad2(img_width_bytes, 2, 0);
-   if (!filter_buf) return stbi__err("outofmem", "Out of memory");
+   // CUI: when no expansion or conversion follows, filter straight into
+   // the output. The preceding output row is already the decoded predictor.
+   int direct = depth == 8 && img_n == out_n;
+   filter_buf = direct ? NULL : (stbi_uc *) stbi__malloc_mad2(img_width_bytes, 2, 0);
+   if (!direct && !filter_buf) return stbi__err("outofmem", "Out of memory");
 
    // Filtering for low-bit-depth images
    if (depth < 8) {
@@ -4736,9 +4738,9 @@ static int stbi__create_png_image_raw(stbi__png *a, stbi_uc *raw, stbi__uint32 r
 
    for (j=0; j < y; ++j) {
       // cur/prior filter buffers alternate
-      stbi_uc *cur = filter_buf + (j & 1)*img_width_bytes;
-      stbi_uc *prior = filter_buf + (~j & 1)*img_width_bytes;
       stbi_uc *dest = a->out + stride*j;
+      stbi_uc *cur = direct ? dest : filter_buf + (j & 1)*img_width_bytes;
+      stbi_uc *prior = direct ? (j ? dest - stride : dest) : filter_buf + (~j & 1)*img_width_bytes;
       int nk = width * filter_bytes;
       int filter = *raw++;
 
@@ -4820,9 +4822,7 @@ static int stbi__create_png_image_raw(stbi__png *a, stbi_uc *raw, stbi__uint32 r
          if (img_n != out_n)
             stbi__create_png_alpha_expand8(dest, dest, x, img_n);
       } else if (depth == 8) {
-         if (img_n == out_n)
-            memcpy(dest, cur, x*img_n);
-         else
+         if (!direct)
             stbi__create_png_alpha_expand8(dest, cur, x, img_n);
       } else if (depth == 16) {
          // convert the image data from big-endian to platform-native

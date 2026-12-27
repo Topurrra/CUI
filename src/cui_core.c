@@ -1475,7 +1475,16 @@ void cui_begin_frame(cui_ctx *ui, float dt) {
 
 cui_probe_fn cui__probe_fn;
 void *cui__probe_user;
-void cui_set_probe(cui_probe_fn fn, void *user) { cui__probe_user = user; cui__probe_fn = fn; }
+bool cui__probe_wait;
+void cui_set_probe(cui_probe_fn fn, void *user) {
+    cui__probe_user = user;
+    cui__probe_fn = fn;
+    cui__probe_wait = false;
+}
+void cui_set_probe_with_gpu_wait(cui_probe_fn fn, void *user) {
+    cui_set_probe(fn, user);
+    cui__probe_wait = fn != NULL;
+}
 
 void cui_frame_memory(cui_ctx *ui, size_t *used, size_t *capacity, size_t *peak) {
     if (used) *used = ui ? ui->arena_used : 0;

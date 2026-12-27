@@ -715,6 +715,23 @@ static float cui__text_width_raw(cui_ctx *ui, cui_font font, float size, const c
 #endif
     cui__glyph_iter it;
     cui__iter_init(&it, ui, font, size, text, len, tabular);
+    /* A measured label needs only advances. Reuse the font's existing ASCII
+     * tables after warmup. Restart on the general path for fallback glyphs,
+     * newlines, emoji sequences, tabular figures and other scripts. */
+    cui_font_data *fd = cui__fd(ui, font);
+    if (!tabular && fd && fd->kern_ascii && !fd->is_icon) {
+        float width = 0;
+        int prev = 0;
+        for (int p = 0; p < len; ++p) {
+            int c = (unsigned char)text[p];
+            if (c < 32 || c > 126 || !fd->gi_ascii[c]) goto general;
+            if (prev) width += fd->kern_ascii[(prev - 32) * 95 + c - 32] * size;
+            width += fd->adv_ascii[c] * size + it.track;
+            prev = c;
+        }
+        return CUI_MAX(0.0f, width);
+    }
+general:;
     float maxw = 0;
     while (cui__iter_next(&it)) {
         if (it.cp == '\n') { maxw = CUI_MAX(maxw, it.gx); it.x = 0; it.prev_gi = 0; }
@@ -1205,6 +1222,18 @@ void cui__fonts_upload(cui_ctx *ui) {
     if (ui->atlas_dirty && r->texture_update) {
         int x0 = ui->dirty_x0, y0 = ui->dirty_y0;
         int w = ui->dirty_x1 - x0, h = ui->dirty_y1 - y0;
+        /* A wrapped shelf can make a handful of new glyphs span the atlas.
+         * The final shelf ends at pack_x. Upload it separately only when
+         * skipping a substantial empty tail. A full reset starts at y = 0. */
+        int split = ui->pack_y, tail = ui->dirty_y1 - split;
+        if (y0 > 0 && split > y0 && tail > 0 && ui->pack_x > x0 &&
+            (ui->dirty_x1 - ui->pack_x) * tail >= 4096) {
+            r->texture_update(r->user, ui->atlas_tex, x0, y0, w, split - y0,
+                              ui->atlas + (size_t)y0 * ui->atlas_w + x0, ui->atlas_w);
+            y0 = split;
+            h = tail;
+            w = ui->pack_x - x0;
+        }
         if (w > 0 && h > 0)
             r->texture_update(r->user, ui->atlas_tex, x0, y0, w, h, ui->atlas + (size_t)y0 * (size_t)ui->atlas_w + (size_t)x0, ui->atlas_w);
     }

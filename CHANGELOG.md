@@ -6,6 +6,10 @@ What changed in CUI, newest first. Every component mentioned here runs live in t
 
 ### Added
 
+- **Frame diagnostics.** `cui_set_probe_with_gpu_wait` exposes the Direct3D 12 queue wait separately inside presentation. Existing probes retain their original marks.
+- **Rendering work.** Reuse cached advances and kerning for plain ASCII measurement, trim wrapped glyph uploads and decode matching 8-bit PNG rows directly into their output.
+- **Windows builds.** Standalone GCC 14+ builds with CMake 3.21+ prefer C23. Embedding projects can still use C99.
+
 - **Retained Direct3D 12 redraws.** Skip unchanged vertex ranges when comparing and updating drawing history. Avoid repeating an identical clipping rectangle within a command list. The cache budget is unchanged.
 - **Clang on MinGW.** Use the Clang link-time optimization flag for CUI apps. The library still supports its C99 build.
 

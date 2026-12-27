@@ -34,7 +34,15 @@ Call `cui_set_smooth_motion(ui, true)` on each participating context. The defaul
 
 The spring advances from the current position and velocity using elapsed time. Only the remaining distance is converted to float in the editor. The context holds a single active editor trajectory. There is no extra render target, worker thread or idle animation loop. See `tests/test_smooth_motion.c` for frame-rate, reversal, long-document and reduced-motion checks.
 
+### Rendering work
+
+Plain ASCII labels can use the font's existing advance and kerning tables once populated. Other runs use the regular glyph iterator, including mixed text, fallback glyphs, tabular figures and newlines. Shaping still takes priority. The shelf packer can split the final glyph row into a second update when it saves at least 4 KiB of texels. Resets and repacks still replace the full atlas. There is no additional cache.
+
+The local change to `third_party/stb_image.h` removes the two temporary filter rows for an 8-bit PNG when the input and output channel counts match. Each row is reconstructed in its final location. Keep the previous-row predictor and test both direct and expanded channels when updating the decoder.
+
 ### Direct3D 12 frame queue
+
+Use `cui_set_probe_with_gpu_wait` to record the wait for swapchain capacity between `CUI_PROBE_GPU_WAIT` and `CUI_PROBE_GPU_READY`. Both marks occur within the existing presentation span. Continue using `cui_set_probe` for collectors with arrays sized through `CUI_PROBE_WAKE`. A queue wait measures pacing and scheduling together. It does not give the physical display time.
 
 On Windows, build with `CUI_D3D12=ON`. Request `CUI_RENDERER_GPU` and set `cui_app_desc.low_latency_gpu` to prefer one queued frame on a display reporting 24 through 120 Hz at startup. With vsync this uses two buffers. Unknown and higher refresh rates keep three buffers with two frames available to queue. Existing callers of `cui_gpu_create` retain the original queue. A direct renderer client can call `cui_gpu_create_d3d12` to choose explicitly.
 
