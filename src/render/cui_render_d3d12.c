@@ -30,71 +30,12 @@
 #define CUI__T12_BUFFERS 3          /* back buffers */
 #define CUI__T12_TEX_CAP 4096       /* textures alive at once */
 
-static const char cui__d3d12_hlsl[] =
-"cbuffer Globals : register(b0) { float2 u_viewport; };\n"
-"Texture2D u_tex : register(t0);\n"
-"SamplerState u_smp : register(s0);\n"
-"struct VI {\n"
-"  float2 pos : POSITION; float2 uv : TEXCOORD0; float2 local : TEXCOORD1; float2 half_ : TEXCOORD2;\n"
-"  float4 radii : TEXCOORD3; float2 params : TEXCOORD4; float4 color : COLOR0; float4 bcolor : COLOR1;\n"
-"};\n"
-"struct VO {\n"
-"  float4 pos : SV_Position; float2 uv : TEXCOORD0; float2 local : TEXCOORD1;\n"
-"  nointerpolation float2 half_ : TEXCOORD2; nointerpolation float4 radii : TEXCOORD3;\n"
-"  nointerpolation float2 params : TEXCOORD4; float4 color : COLOR0; nointerpolation float4 bcolor : COLOR1;\n"
-"};\n"
-"VO vs_main(VI i) {\n"
-"  VO o;\n"
-"  o.uv = i.uv; o.local = i.local; o.half_ = i.half_; o.radii = i.radii;\n"
-"  o.params = i.params; o.color = i.color; o.bcolor = i.bcolor;\n"
-"  o.pos = float4(i.pos.x / u_viewport.x * 2.0 - 1.0, 1.0 - i.pos.y / u_viewport.y * 2.0, 0.0, 1.0);\n"
-"  return o;\n"
-"}\n"
-"float sd_rrect(float2 p, float2 b, float4 r) {\n"
-"  float rr = p.x < 0.0 ? (p.y < 0.0 ? r.x : r.w) : (p.y < 0.0 ? r.y : r.z);\n"
-"  rr = min(rr, min(b.x, b.y));\n"
-"  float2 q = abs(p) - b + rr;\n"
-"  return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - rr;\n"
-"}\n"
-"float erf_(float x) {\n"
-"  float s = sign(x); x = abs(x);\n"
-"  float t = 1.0 / (1.0 + 0.3275911 * x);\n"
-"  float y = 1.0 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * exp(-x * x);\n"
-"  return s * y;\n"
-"}\n"
-"float bayer8(float2 p) {\n"
-"  float2 f = floor(p);\n"
-"  int2 q = int2(f - 8.0 * floor(f / 8.0));\n"
-"  int a = q.x ^ q.y, y = q.y;\n"
-"  int m = ((a & 1) << 5) | ((y & 1) << 4) | ((a & 2) << 2) | ((y & 2) << 1) | ((a & 4) >> 1) | ((y & 4) >> 2);\n"
-"  return (float(m) + 0.5) / 64.0;\n"
-"}\n"
-"float4 ps_main(VO i) : SV_Target {\n"
-"  int mode = int(i.params.y + 0.5);\n"
-"  float4 c = i.color;\n"
-"  if (mode == 4) return float4(c.rgb * c.a, c.a);\n"
-"  float4 t = u_tex.SampleLevel(u_smp, i.uv, 0);\n"   /* (textures have one level) */
-"  if (mode == 0) { float a = c.a * t.r; return float4(c.rgb * a, a); }\n"
-"  float d = sd_rrect(i.local, i.half_, i.radii);\n"
-"  if (mode == 1) {\n"
-"    float outer = clamp(0.5 - d, 0.0, 1.0);\n"
-"    float bw = i.params.x;\n"
-"    float inner = bw > 0.0 ? clamp(0.5 - (d + bw), 0.0, 1.0) : outer;\n"
-"    float fa = c.a * inner, ba = i.bcolor.a * (outer - inner);\n"
-"    return float4(c.rgb * fa + i.bcolor.rgb * ba, fa + ba);\n"
-"  } else if (mode == 2) {\n"
-"    float s = max(i.params.x, 0.01);\n"
-"    float a = c.a * 0.5 * (1.0 - erf_(d / (s * 1.41421356)));\n"
-"    return float4(c.rgb * a, a);\n"
-"  } else if (mode == 5) {\n"
-"    float th = bayer8(i.uv);\n"
-"    float k = th >= i.params.x && th < c.a ? i.bcolor.a * clamp(0.5 - d, 0.0, 1.0) : 0.0;\n"
-"    return float4(i.bcolor.rgb * k, k);\n"
-"  }\n"
-"  float cov = clamp(0.5 - d, 0.0, 1.0);\n"
-"  float k = c.a * cov;\n"
-"  return float4(t.rgb * t.a * c.rgb * k, t.a * k);\n"
-"}\n";
+#ifdef CUI_D3D12_PRECOMPILED
+#include "cui_d3d12_dxbc.h"
+#endif
+#ifndef CUI__HAVE_DXBC
+#include "cui_d3d12_shader.h"
+#endif
 
 typedef struct cui__d3d12_buffer {      /* a mapped buffer */
     ID3D12Resource *res;
@@ -434,22 +375,17 @@ static void cui__d3d12_tex_destroy(void *user, cui_texture tex) {
 static bool cui__d3d12_load(cui_gpu_renderer *r) {
     r->dxgi_lib = LoadLibraryExW(L"dxgi.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
     r->device_lib = LoadLibraryExW(L"d3d12.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!r->dxgi_lib || !r->device_lib) return false;
+#ifndef CUI__HAVE_DXBC
     r->compiler_lib = LoadLibraryExW(L"d3dcompiler_47.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
-    if (!r->dxgi_lib || !r->device_lib || !r->compiler_lib) return false;
+    if (!r->compiler_lib) return false;
+    r->compile = (pD3DCompile)(void *)GetProcAddress(r->compiler_lib, "D3DCompile");
+    if (!r->compile) return false;
+#endif
     r->factory_create = (cui__dxgi_factory_fn)(void *)GetProcAddress(r->dxgi_lib, "CreateDXGIFactory2");
     r->create_device = (PFN_D3D12_CREATE_DEVICE)(void *)GetProcAddress(r->device_lib, "D3D12CreateDevice");
     r->serialize = (PFN_D3D12_SERIALIZE_ROOT_SIGNATURE)(void *)GetProcAddress(r->device_lib, "D3D12SerializeRootSignature");
-    r->compile = (pD3DCompile)(void *)GetProcAddress(r->compiler_lib, "D3DCompile");
-    return r->factory_create && r->create_device && r->serialize && r->compile;
-}
-
-static ID3DBlob *cui__d3d12_compile(cui_gpu_renderer *r, const char *entry, const char *target) {
-    ID3DBlob *blob = NULL, *errors = NULL;
-    if (FAILED(r->compile(cui__d3d12_hlsl, sizeof cui__d3d12_hlsl - 1, "cui_d3d12", NULL, NULL, entry, target,
-                          D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &errors)) && errors)
-        fprintf(stderr, "cui: %s\n", (const char *)errors->lpVtbl->GetBufferPointer(errors));
-    CUI__REL(errors);
-    return blob;
+    return r->factory_create && r->create_device && r->serialize;
 }
 
 static bool cui__d3d12_pipeline(cui_gpu_renderer *r) {
@@ -493,15 +429,26 @@ static bool cui__d3d12_pipeline(cui_gpu_renderer *r) {
         { "COLOR",    0, DXGI_FORMAT_R8G8B8A8_UNORM,     0, (UINT)offsetof(cui_vertex, color),        D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
         { "COLOR",    1, DXGI_FORMAT_R8G8B8A8_UNORM,     0, (UINT)offsetof(cui_vertex, border_color), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
     };
-    ID3DBlob *vs = cui__d3d12_compile(r, "vs_main", "vs_5_0"), *ps = cui__d3d12_compile(r, "ps_main", "ps_5_0");
+#ifdef CUI__HAVE_DXBC
+    {
+#else
+    ID3DBlob *vs = cui__d3d12_compile(r->compile, "vs_main", "vs_5_0"), *ps = cui__d3d12_compile(r->compile, "ps_main", "ps_5_0");
     if (vs && ps) {
+#endif
         D3D12_GRAPHICS_PIPELINE_STATE_DESC d;
         memset(&d, 0, sizeof d);
         d.pRootSignature = r->root;
+#ifdef CUI__HAVE_DXBC
+        d.VS.pShaderBytecode = cui__vs;
+        d.VS.BytecodeLength = sizeof cui__vs;
+        d.PS.pShaderBytecode = cui__ps;
+        d.PS.BytecodeLength = sizeof cui__ps;
+#else
         d.VS.pShaderBytecode = vs->lpVtbl->GetBufferPointer(vs);
         d.VS.BytecodeLength = vs->lpVtbl->GetBufferSize(vs);
         d.PS.pShaderBytecode = ps->lpVtbl->GetBufferPointer(ps);
         d.PS.BytecodeLength = ps->lpVtbl->GetBufferSize(ps);
+#endif
         d.SampleMask = 0xffffffff;
         d.InputLayout.pInputElementDescs = elements;
         d.InputLayout.NumElements = (UINT)(sizeof elements / sizeof elements[0]);
@@ -524,8 +471,10 @@ static bool cui__d3d12_pipeline(cui_gpu_renderer *r) {
         rt->RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
         dev->lpVtbl->CreateGraphicsPipelineState(dev, &d, &IID_ID3D12PipelineState, (void **)&r->pso);
     }
+#ifndef CUI__HAVE_DXBC
     CUI__REL(vs);
     CUI__REL(ps);
+#endif
     return r->pso != NULL;
 }
 
@@ -673,9 +622,11 @@ cui_gpu_renderer *cui_gpu_create_d3d12_ex(void *window, bool vsync, bool low_lat
     r->buffer_count = vsync && low_latency ? 2 : CUI__T12_BUFFERS;
     if (!cui__d3d12_load(r) || !cui__d3d12_device(r)) { cui_gpu_destroy(r); return NULL; }
     /* All shader blobs are released by pipeline creation. */
+#ifndef CUI__HAVE_DXBC
     FreeLibrary(r->compiler_lib);
     r->compiler_lib = NULL;
     r->compile = NULL;
+#endif
     r->flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT | (r->tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0);
     if (!cui__d3d12_swapchain(r)) { cui_gpu_destroy(r); return NULL; }
     return r;
@@ -828,6 +779,7 @@ static void cui__d3d12_present(cui_gpu_renderer *r) {
     bool tear = !r->vsync && r->tearing;
     CUI__PROBE(CUI_PROBE_PRESENT);
     HRESULT shown = r->swapchain->lpVtbl->Present(r->swapchain, r->vsync ? 1 : 0, tear ? DXGI_PRESENT_ALLOW_TEARING : 0);
+    if (cui__probe_status && shown == DXGI_STATUS_OCCLUDED) CUI__PROBE(CUI_PROBE_GPU_OCCLUDED);
     if (shown != S_OK) cui__d3d12_invalidate(r);
     if (shown == DXGI_ERROR_DEVICE_REMOVED || shown == DXGI_ERROR_DEVICE_RESET) cui__d3d12_lose(r);
     /* so that idle waits for the present too (a resize releases the back buffers) */
@@ -870,8 +822,10 @@ static bool cui__d3d12_render(cui_gpu_renderer *r, const cui_draw_data *dd, void
     /* wait until the swapchain can take another frame */
     if (!r->lost) {
         if (cui__probe_wait) CUI__PROBE(CUI_PROBE_GPU_WAIT);
-        WaitForSingleObject(r->waitable, 1000);
+        DWORD wait = WaitForSingleObject(r->waitable, 1000);
         if (cui__probe_wait) CUI__PROBE(CUI_PROBE_GPU_READY);
+        if (cui__probe_status && wait != WAIT_OBJECT_0)
+            CUI__PROBE(wait == WAIT_TIMEOUT ? CUI_PROBE_GPU_TIMEOUT : CUI_PROBE_GPU_WAIT_FAILED);
     }
     if (!r->lost && r->later_count) cui__d3d12_collect(r, false);   /* the window may now go idle */
     return ok;

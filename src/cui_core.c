@@ -1280,8 +1280,16 @@ double cui__glide_step(cui_ctx *ui, double from, double to, float *speed) {
     double delta = to - from;
     if (fabs(delta) <= 0.125 || ui->theme.motion <= 0.0f) { *speed = 0; return to; }
     cui_spring s = { (float)-delta, *speed * delta > 0 ? *speed : 0 };
-    cui__advance_spring(&s, 0, (ui->fluid_motion ? 32.0f : 46.0f) / ui->theme.motion, 0, ui->step);
+    cui__advance_spring(&s, 0, (ui->fluid_motion ? 29.0f : 46.0f) / ui->theme.motion, 0, ui->step);
     if (s.x * delta >= 0 || fabsf(s.x) <= 0.125f) { *speed = 0; return to; }
+    /* Finish the decelerating tail at about one physical pixel per 75 Hz
+     * refresh. Use elapsed time and keep the spring velocity for retargeting. */
+    if (ui->fluid_motion && ui->step > 0 && *speed * delta > 0 && fabsf(s.v) < fabsf(*speed)) {
+        float pixel = 1.0f / fmaxf(1.0f, ui->scale);
+        float left = (float)fabs(delta) - 75.0f * pixel * ui->step / ui->theme.motion;
+        if (left <= 0.125f) { *speed = 0; return to; }
+        if (fabsf(s.x) > left) s.x = copysignf(left, s.x);
+    }
     *speed = s.v;
     ui->animating = true;
     return to + s.x;
@@ -1475,15 +1483,19 @@ void cui_begin_frame(cui_ctx *ui, float dt) {
 
 cui_probe_fn cui__probe_fn;
 void *cui__probe_user;
-bool cui__probe_wait;
+bool cui__probe_wait, cui__probe_status;
 void cui_set_probe(cui_probe_fn fn, void *user) {
     cui__probe_user = user;
     cui__probe_fn = fn;
-    cui__probe_wait = false;
+    cui__probe_wait = cui__probe_status = false;
 }
 void cui_set_probe_with_gpu_wait(cui_probe_fn fn, void *user) {
     cui_set_probe(fn, user);
     cui__probe_wait = fn != NULL;
+}
+void cui_set_probe_with_gpu_status(cui_probe_fn fn, void *user) {
+    cui_set_probe_with_gpu_wait(fn, user);
+    cui__probe_status = fn != NULL;
 }
 
 void cui_frame_memory(cui_ctx *ui, size_t *used, size_t *capacity, size_t *peak) {

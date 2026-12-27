@@ -59,7 +59,7 @@
 
 /* the frame probe (cui_set_probe): one pointer test when nobody listens */
 extern cui_probe_fn cui__probe_fn;
-extern bool cui__probe_wait;
+extern bool cui__probe_wait, cui__probe_status;
 extern void *cui__probe_user;
 #define CUI__PROBE(mark) do { if (cui__probe_fn) cui__probe_fn(cui__probe_user, (mark)); } while (0)
 

@@ -42,10 +42,13 @@ int main(void) {
     ctx.dirty_x0 = ctx.dirty_y0 = 0; ctx.dirty_x1 = 512; ctx.dirty_y1 = 64;
     cui__fonts_upload(&ctx);
     CHECK(updates == 3 && !memcmp(gpu, atlas, sizeof gpu));
+    cui_set_probe_with_gpu_status(probe, NULL);
+    CHECK(cui__probe_wait && cui__probe_status);
     cui_set_probe_with_gpu_wait(probe, NULL);
-    CHECK(cui__probe_wait);
+    CHECK(cui__probe_wait && !cui__probe_status);
+    cui_set_probe_with_gpu_status(probe, NULL);
     cui_set_probe(probe, NULL);
-    CHECK(!cui__probe_wait);
+    CHECK(!cui__probe_wait && !cui__probe_status);
     cui_set_probe(NULL, NULL);
 
     /* Two pixels with an Up-filtered second row, both with and without alpha. */

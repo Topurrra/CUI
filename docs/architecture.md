@@ -42,6 +42,12 @@ The local change to `third_party/stb_image.h` removes the two temporary filter r
 
 ### Direct3D 12 frame queue
 
+For Windows builds with `CUI_D3D12=ON`, pass `-DCUI_D3D12_PRECOMPILE=ON` to compile both shaders once on the build host. The helper and renderer share the HLSL, entry points and compiler flags. CMake generates the DXBC header in the binary directory. Deploy only the application. Manual builds, cross builds and hosts without a shader compiler retain runtime compilation. Shader errors on a host with a compiler fail the build.
+
+The Fluid preset decelerates into a short constant-speed finish on the last pixels of a wheel step. It uses elapsed time, DPI and motion duration. Precision input, reduced motion and Responsive retain their existing paths.
+
+Use `cui_set_probe_with_gpu_status` to additionally distinguish DXGI occlusion and a wait that timed out or failed. Occlusion is reported only when Present returns that status. A normal return does not establish visibility.
+
 Use `cui_set_probe_with_gpu_wait` to record the wait for swapchain capacity between `CUI_PROBE_GPU_WAIT` and `CUI_PROBE_GPU_READY`. Both marks occur within the existing presentation span. Continue using `cui_set_probe` for collectors with arrays sized through `CUI_PROBE_WAKE`. A queue wait measures pacing and scheduling together. It does not give the physical display time.
 
 On Windows, build with `CUI_D3D12=ON`. Request `CUI_RENDERER_GPU` and set `cui_app_desc.low_latency_gpu` to prefer one queued frame on a display reporting 24 through 120 Hz at startup. With vsync this uses two buffers. Unknown and higher refresh rates keep three buffers with two frames available to queue. Existing callers of `cui_gpu_create` retain the original queue. A direct renderer client can call `cui_gpu_create_d3d12` to choose explicitly.

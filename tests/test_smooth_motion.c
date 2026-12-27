@@ -76,6 +76,23 @@ int main(void) {
     for (int i = 0; i < 48; ++i) { ++ui->frame; cui_reveal_step(ui, &pane, true); }
     CHECK(pane.value == 1);
     cui_set_motion_preset(ui, CUI_MOTION_FLUID);
+    const int rates[] = {60, 75, 120, 144, 240};
+    for (int i = 0; i < 5; ++i) {
+        for (int sign = -1; sign <= 1; sign += 2) {
+            ui->scale = sign > 0 ? 1 : 1.5f;
+            ui->step = 1.0f / rates[i];
+            double p = 0;
+            v = 0;
+            for (int frame = 0; frame < rates[i] / 4; ++frame) {
+                double next = cui__glide_step(ui, p, sign * 45, &v);
+                CHECK(sign * next >= sign * p && sign * next <= 45);
+                if (rates[i] == 75 && sign > 0 && round(p) < 45) CHECK(round(next) > round(p));
+                p = next;
+            }
+            CHECK(p == sign * 45 && v == 0);
+        }
+    }
+    ui->step = 1.0f / 120;
     cui_reveal_motion fluid = {0};
     CHECK(cui_reveal_step(ui, &fluid, false) == 0);
     ++ui->frame;

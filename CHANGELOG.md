@@ -6,6 +6,10 @@ What changed in CUI, newest first. Every component mentioned here runs live in t
 
 ### Added
 
+- **Native Windows builds.** Opt in to `CUI_D3D12_PRECOMPILE` to embed the vertex and pixel shaders at build time.
+- **Presentation diagnostics.** `cui_set_probe_with_gpu_status` reports explicit occlusion and abnormal wait results. Existing callbacks receive the same marks as before.
+- **Fluid scrolling.** The final pixels of a wheel step advance with elapsed time to reduce pauses near the target.
+
 - **Frame diagnostics.** `cui_set_probe_with_gpu_wait` exposes the Direct3D 12 queue wait separately inside presentation. Existing probes retain their original marks.
 - **Rendering work.** Reuse cached advances and kerning for plain ASCII measurement, trim wrapped glyph uploads and decode matching 8-bit PNG rows directly into their output.
 - **Windows builds.** Standalone GCC 14+ builds with CMake 3.21+ prefer C23. Embedding projects can still use C99.
