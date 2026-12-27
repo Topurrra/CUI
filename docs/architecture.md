@@ -40,6 +40,14 @@ Plain ASCII labels can use the font's existing advance and kerning tables once p
 
 The local change to `third_party/stb_image.h` removes the two temporary filter rows for an 8-bit PNG when the input and output channel counts match. Each row is reconstructed in its final location. Keep the previous-row predictor and test both direct and expanded channels when updating the decoder.
 
+### Direct3D 12 startup on Windows
+
+Set `async_gpu` on a normal GPU window to overlap device and pipeline creation with software rendering. The default, hidden windows, backdrop windows and screenshot captures use the synchronous path. A single worker prepares the device and posts a wakeup. Only the UI thread creates the swapchain. Closing a window joins its worker before releasing the window.
+
+Between frames CUI uploads live textures in handle order, preserving holes, and creates the fallback texel last. Only a successful transfer replaces the renderer and releases the software surface. Failure leaves the software renderer usable. Query the current backend when needed since it can change after the first frame. See `tests/test_gpu_start.c`.
+
+This path starts with one command allocator. It reuses completed work and creates another allocator on demand if a fence is still pending. Initial uploads use smaller rolling buffers and large textures can use separate staging allocations.
+
 ### Direct3D 12 frame queue
 
 For Windows builds with `CUI_D3D12=ON`, pass `-DCUI_D3D12_PRECOMPILE=ON` to compile both shaders once on the build host. The helper and renderer share the HLSL, entry points and compiler flags. CMake generates the DXBC header in the binary directory. Deploy only the application. Manual builds, cross builds and hosts without a shader compiler retain runtime compilation. Shader errors on a host with a compiler fail the build.

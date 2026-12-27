@@ -56,7 +56,7 @@ struct cui_gpu_renderer {
     PFN_D3D12_CREATE_DEVICE create_device;
     cui__dxgi_factory_fn factory_create;
     HWND hwnd;
-    bool vsync, tearing;
+    bool vsync, tearing, compact;
     int buffer_count;
     IDXGIFactory4 *factory;
     ID3D12Device *device;
@@ -145,7 +145,16 @@ static bool cui__d3d12_release_later(cui_gpu_renderer *r, IUnknown *obj, int slo
 static ID3D12GraphicsCommandList *cui__d3d12_cmd(cui_gpu_renderer *r) {
     if (r->lost) return NULL;
     if (!r->open) {
+        /* Reuse a completed allocator and its mapped upload before growing a
+         * second one. Never reset storage still referenced by the GPU. */
+        if (r->compact && r->frame && r->fence->lpVtbl->GetCompletedValue(r->fence) >= r->alloc_fence[0])
+            r->frame = 0;
         int f = r->frame;
+        if (!r->alloc[f] && FAILED(r->device->lpVtbl->CreateCommandAllocator(r->device, D3D12_COMMAND_LIST_TYPE_DIRECT,
+                                                                             &IID_ID3D12CommandAllocator, (void **)&r->alloc[f]))) {
+            /* The second slot is optional. Slot zero has its own fence. */
+            f = r->frame = 0;
+        }
         cui__d3d12_wait(r, r->alloc_fence[f]);
         if (FAILED(r->alloc[f]->lpVtbl->Reset(r->alloc[f])) || FAILED(r->list->lpVtbl->Reset(r->list, r->alloc[f], NULL))) {
             cui__d3d12_lose(r);
@@ -232,7 +241,7 @@ static uint8_t *cui__d3d12_upload(cui_gpu_renderer *r, size_t bytes, size_t alig
     size_t at = (u->used + align - 1) & ~(align - 1);
     if (!u->res || at + bytes > u->cap) {
         /* A 512-square R8 atlas and the initial icons fit in five 64 KiB blocks. */
-        size_t cap = u->cap ? u->cap * 2 : (size_t)320 << 10;
+        size_t cap = u->cap ? u->cap * 2 : (size_t)(r->compact ? 64 : 320) << 10;
         while (cap < bytes) cap *= 2;
         cui__d3d12_buffer grown;
         if (!cui__d3d12_buffer_make(r, &grown, cap, D3D12_HEAP_TYPE_UPLOAD)) return NULL;
@@ -266,7 +275,7 @@ static bool cui__d3d12_tex_upload(cui_gpu_renderer *r, cui__d3d12_tex *t, int x,
     size_t offset = 0;
     size_t bytes = (size_t)pitch * (size_t)h;
     uint8_t *p;
-    if (fresh && bytes >= ((size_t)1 << 20)) {
+    if (fresh && bytes >= ((size_t)1 << (r->compact ? 18 : 20))) {
         /* A large picture is copied once. Keeping it in the rolling buffer would
          * also grow the next vertex upload, sometimes to twice the image size. */
         cui__d3d12_buffer picture;
@@ -509,7 +518,7 @@ static bool cui__d3d12_device(cui_gpu_renderer *r) {
     ID3D12Device *dev = r->device;
     D3D12_COMMAND_QUEUE_DESC qd = { D3D12_COMMAND_LIST_TYPE_DIRECT };
     if (FAILED(dev->lpVtbl->CreateCommandQueue(dev, &qd, &IID_ID3D12CommandQueue, (void **)&r->queue))) return false;
-    for (int i = 0; i < CUI__T12_FRAMES; i++)
+    for (int i = 0; i < (r->compact ? 1 : CUI__T12_FRAMES); i++)
         if (FAILED(dev->lpVtbl->CreateCommandAllocator(dev, D3D12_COMMAND_LIST_TYPE_DIRECT, &IID_ID3D12CommandAllocator, (void **)&r->alloc[i]))) return false;
     if (FAILED(dev->lpVtbl->CreateCommandList(dev, 0, D3D12_COMMAND_LIST_TYPE_DIRECT, r->alloc[0], NULL, &IID_ID3D12GraphicsCommandList, (void **)&r->list))) return false;
     r->list->lpVtbl->Close(r->list);
@@ -525,10 +534,15 @@ static bool cui__d3d12_device(cui_gpu_renderer *r) {
     r->rtv_heap->lpVtbl->GetCPUDescriptorHandleForHeapStart(r->rtv_heap, &r->rtv_cpu);
     r->srv_inc = dev->lpVtbl->GetDescriptorHandleIncrementSize(dev, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     r->rtv_inc = dev->lpVtbl->GetDescriptorHandleIncrementSize(dev, D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
-    if (!cui__d3d12_pipeline(r)) return false;
+    return cui__d3d12_pipeline(r);
+}
+
+/* The fallback texel must come after any migrated software texture handles. */
+static bool cui__d3d12_black(cui_gpu_renderer *r) {
+    ID3D12Device *dev = r->device;
     static const uint8_t black[4] = { 0, 0, 0, 255 };   /* what OpenGL samples from no texture */
     r->none = (int)cui__d3d12_tex_create(r, 1, 1, CUI_TEXTURE_RGBA8, black) - 1;
-    cui__d3d12_idle(r);
+    if (!r->compact) cui__d3d12_idle(r);
     /* a renderer that stopped while starting, or whose device went away, is none: the app draws with OpenGL */
     return r->none >= 0 && !r->lost && SUCCEEDED(dev->lpVtbl->GetDeviceRemovedReason(dev));
 }
@@ -612,12 +626,13 @@ cui_gpu_renderer *cui_gpu_create_d3d12(void *window, bool vsync, bool low_latenc
     return cui_gpu_create_d3d12_ex(window, vsync, low_latency, false);
 }
 
-cui_gpu_renderer *cui_gpu_create_d3d12_ex(void *window, bool vsync, bool low_latency, bool retained) {
+static cui_gpu_renderer *cui__d3d12_prepare(void *window, bool vsync, bool low_latency, bool retained, bool compact) {
     if (!window) return NULL;
     cui_gpu_renderer *r = calloc(1, sizeof *r);
     if (!r) return NULL;
     r->hwnd = (HWND)window;
     r->vsync = vsync;
+    r->compact = compact;
     r->retained = retained;
     r->buffer_count = vsync && low_latency ? 2 : CUI__T12_BUFFERS;
     if (!cui__d3d12_load(r) || !cui__d3d12_device(r)) { cui_gpu_destroy(r); return NULL; }
@@ -628,8 +643,60 @@ cui_gpu_renderer *cui_gpu_create_d3d12_ex(void *window, bool vsync, bool low_lat
     r->compile = NULL;
 #endif
     r->flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT | (r->tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0);
-    if (!cui__d3d12_swapchain(r)) { cui_gpu_destroy(r); return NULL; }
     return r;
+}
+
+cui_gpu_renderer *cui_gpu_create_d3d12_ex(void *window, bool vsync, bool low_latency, bool retained) {
+    cui_gpu_renderer *r = cui__d3d12_prepare(window, vsync, low_latency, retained, false);
+    if (r && (!cui__d3d12_black(r) || !cui__d3d12_swapchain(r))) { cui_gpu_destroy(r); return NULL; }
+    return r;
+}
+
+/* The worker never creates a swapchain or sends synchronous window messages.
+ * The window thread owns the HWND and joins this job before destroying it. */
+typedef struct cui__d3d12_job {
+    HANDLE thread;
+    HWND hwnd;
+    bool vsync, quick, retained;
+    cui_gpu_renderer *renderer;
+} cui__d3d12_job;
+
+static DWORD WINAPI cui__d3d12_worker(void *arg) {
+    cui__d3d12_job *j = arg;
+    j->renderer = cui__d3d12_prepare(j->hwnd, j->vsync, j->quick, j->retained, true);
+    PostMessageW(j->hwnd, WM_NULL, 0, 0);
+    return 0;
+}
+
+void *cui__d3d12_begin(void *window, bool vsync, bool quick, bool retained) {
+    cui__d3d12_job *j = calloc(1, sizeof *j);
+    if (!j) return NULL;
+    j->hwnd = window;
+    j->vsync = vsync;
+    j->quick = quick;
+    j->retained = retained;
+    j->thread = CreateThread(NULL, 0, cui__d3d12_worker, j, 0, NULL);
+    if (!j->thread) { free(j); return NULL; }
+    return j;
+}
+
+/* Passing no software renderer cancels the handoff on close. Publish the
+ * GPU only if the whole texture table and the window surface are ready. */
+bool cui__d3d12_end(void *job, cui_sw_renderer *sw, cui_gpu_renderer **out) {
+    cui__d3d12_job *j = job;
+    if (WaitForSingleObject(j->thread, sw ? 0 : INFINITE) != WAIT_OBJECT_0) return false;
+    CloseHandle(j->thread);
+    cui_gpu_renderer *r = j->renderer;
+    free(j);
+    if (r && sw) {
+        cui_renderer_iface iface = cui_gpu_iface(r);
+        if (cui__sw_move_textures(sw, &iface) && cui__d3d12_black(r) && cui__d3d12_swapchain(r)) {
+            *out = r;
+            return true;
+        }
+    }
+    cui_gpu_destroy(r);
+    return true;
 }
 
 cui_renderer_iface cui_gpu_iface(cui_gpu_renderer *r) {

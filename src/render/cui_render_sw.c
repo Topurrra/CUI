@@ -208,16 +208,19 @@ static void cui__sw_tex_destroy(void *user, cui_texture tex) {
     r->tex[slot].used = false;
 }
 
-void cui__sw_move_textures(cui_sw_renderer *r, const cui_renderer_iface *to) {
-    if (!r || !to || !to->texture_create) return;
+bool cui__sw_move_textures(cui_sw_renderer *r, const cui_renderer_iface *to) {
+    if (!r || !to || !to->texture_create) return false;
+    bool matched = true;
     /* free slots are made too, then let go, so the ones after them keep their numbers */
     for (int i = 0; i < r->tex_count; i++) {
         const cui__sw_tex *t = &r->tex[i];
-        if (t->used) to->texture_create(to->user, t->w, t->h, t->fmt, t->data);
-        else to->texture_create(to->user, 1, 1, CUI_TEXTURE_R8, NULL);
+        cui_texture id = t->used ? to->texture_create(to->user, t->w, t->h, t->fmt, t->data)
+                                 : to->texture_create(to->user, 1, 1, CUI_TEXTURE_R8, NULL);
+        if (id != (cui_texture)(i + 1)) matched = false;
     }
     for (int i = 0; i < r->tex_count; i++)
         if (!r->tex[i].used && to->texture_destroy) to->texture_destroy(to->user, (cui_texture)(i + 1));
+    return matched;
 }
 
 static int cui__cpu_count(void) {

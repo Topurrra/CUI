@@ -1491,6 +1491,10 @@ static void cui__win32_fit_work(cui_app *app, DWORD style, float scale, RECT *r,
     *top = (int)(mi.rcWork.top + (wh > fh ? (wh - fh) / 2 : 0));
 }
 
+static void cui__win32_release_surface(cui_app *app) {
+    cui__win32_alpha_dib_release(cui__w(app));
+}
+
 bool cui__plat_init(cui_app *app) {
     cui__win32_dpi_awareness();
     cui__win32 *w = calloc(1, sizeof *w);
@@ -1609,6 +1613,7 @@ bool cui__plat_init(cui_app *app) {
     app->backdrop.apply = cui__win32_set_backdrop;
     app->set_custom_title_bar = cui__win32_set_custom_title_bar;
     app->sw_surface = cui__win32_sw_surface;
+    app->release_surface = cui__win32_release_surface;
     return true;
 }
 

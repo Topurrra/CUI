@@ -271,7 +271,7 @@ int cui__font_own_glyph(cui_ctx *ui, cui_font f, uint32_t cp);                  
  * empty renderer, in order, so each keeps its handle there: the app layer moves to OpenGL
  * once that is ready, and the atlas, emoji and images made before stay valid. */
 struct cui_sw_renderer;
-void cui__sw_move_textures(struct cui_sw_renderer *r, const cui_renderer_iface *to);
+bool cui__sw_move_textures(struct cui_sw_renderer *r, const cui_renderer_iface *to);
 /* the last frame: pixels moved by (0: none), and the share of the frame drawn and moved (0 to 1) */
 void cui__sw_last_stats(const struct cui_sw_renderer *r, int *shift, float *drawn, float *moved);
 /* the layer cache so far: tiles under a bitmap saved, and copied back instead of drawn; groups copied on whole

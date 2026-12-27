@@ -85,6 +85,28 @@ static void cui__app_drop_gl_start(cui_app *app) {
     app->gl_starting = false;
 }
 
+/* Complete a startup between frames so no draw list changes renderers
+ * halfway through. On allocation or device failure the software copy stays. */
+static void cui__app_take_gpu(cui_app *app, bool close) {
+#if defined(CUI_D3D12) && defined(_WIN32)
+    if (!app->gpu_start || !cui__d3d12_end(app->gpu_start, close ? NULL : app->sw, &app->gpu)) return;
+    app->gpu_start = NULL;
+    if (!app->gpu) return;
+    app->ui->renderer = cui_gpu_iface(app->gpu);
+    app->software = false;
+    cui_sw_destroy(app->sw);
+    app->sw = NULL;
+    if (app->release_surface) app->release_surface(app);
+    free(app->sw_pixels);
+    app->sw_pixels = NULL;
+    app->sw_w = app->sw_h = 0;
+    app->pace_frames = app->pace_fast = 0;
+    cui_request_redraw(app->ui);
+#else
+    (void)app; (void)close;
+#endif
+}
+
 static bool cui__app_known_backdrop(cui_window_backdrop role) {
     return role >= CUI_BACKDROP_NONE && role <= CUI_BACKDROP_POPOVER;
 }
@@ -196,18 +218,22 @@ static cui_app *cui__app_create(const cui_app_desc *desc, cui_window_backdrop ba
             bool quick = hz >= 24 && hz <= 120;
             if (cui__env_is("CUI_D3D12_LATENCY", "1")) quick = true;
             if (cui__env_is("CUI_D3D12_LATENCY", "2")) quick = false;
-            app->gpu = cui_gpu_create_d3d12_ex(gpu_window, !d->no_vsync, quick, d->retained_gpu);
-            if (!app->gpu && d->retained_gpu)
-                app->gpu = cui_gpu_create_d3d12(gpu_window, !d->no_vsync, quick);
+            if (d->async_gpu && !d->hidden && !app->backdrop.opt_in && !getenv("CUI_SCREENSHOT"))
+                app->gpu_start = cui__d3d12_begin(gpu_window, !d->no_vsync, quick, d->retained_gpu);
+            if (!app->gpu_start) {
+                app->gpu = cui_gpu_create_d3d12_ex(gpu_window, !d->no_vsync, quick, d->retained_gpu);
+                if (!app->gpu && d->retained_gpu)
+                    app->gpu = cui_gpu_create_d3d12(gpu_window, !d->no_vsync, quick);
+            }
 #else
             app->gpu = cui_gpu_create(gpu_window, !d->no_vsync);
 #endif
         }
-        if (!app->gpu) fprintf(stderr, "cui: the %s renderer is unavailable\n", CUI__APP_GPU_NAME);
+        if (!app->gpu && !app->gpu_start) fprintf(stderr, "cui: the %s renderer is unavailable\n", CUI__APP_GPU_NAME);
     }
 #endif
 #if CUI__APP_GPU
-    if (app->gpu) want_gl = false;
+    if (app->gpu || app->gpu_start) want_gl = false;
 #endif
     if (app->backdrop.software_presenter) {   /* a composition window presents software frames only */
         want_gl = false;
@@ -237,6 +263,7 @@ static cui_app *cui__app_create(const cui_app_desc *desc, cui_window_backdrop ba
     } else {
         if (d->renderer == CUI_RENDERER_OPENGL) fprintf(stderr, "cui: OpenGL unavailable, using the software renderer\n");
         cui__app_make_software(app);
+        if (app->gpu_start && app->sw) cui_sw_set_threads(app->sw, 1);
     }
     /* Apply before showing the window, now that the backend knows the renderer. */
     (void)cui_app_set_backdrop(app, app->backdrop.initial);
@@ -280,6 +307,7 @@ void cui_app_destroy(cui_app *app) {
     if (!app) return;
     if (cui__current_app == app) cui__current_app = NULL;
     if (app->in_frame) { cui_end_frame(app->ui); app->in_frame = false; }
+    if (app->gpu_start) cui__app_take_gpu(app, true);
     if (app->gl_starting) cui__app_take_gl(app, true);   /* then the thread is done and the context is this thread's */
     /* release textures while the GL context still exists */
     cui_set_renderer(app->ui, NULL);
@@ -608,7 +636,7 @@ static double cui__app_plan(cui_app *app, double *pace_until) {
         float wake = cui_next_wakeup(ui);
         timeout = wake >= 0 ? wake : -1;
     }
-    if (app->gl_starting && (timeout < 0 || timeout > 0.1)) timeout = 0.1;   /* the thread wakes the loop too; this is in case it cannot */
+    if ((app->gl_starting || app->gpu_start) && (timeout < 0 || timeout > 0.1)) timeout = 0.1;   /* the thread wakes the loop too; this is in case it cannot */
     return timeout;
 }
 
@@ -638,6 +666,7 @@ bool cui_app_frame(cui_app *app) {
     cui__plat_wait(app, timeout);
     CUI__PROBE(CUI_PROBE_WAKE);
     if (!app->running) return false;
+    if (app->gpu_start) cui__app_take_gpu(app, false);
     if (app->gl_starting) cui__app_take_gl(app, false);
     cui__app_begin(app);
     return true;
@@ -651,6 +680,7 @@ bool cui_app_frame_poll(cui_app *app) {
     cui__current_app = app;
     cui__plat_wait(app, 0);   /* this thread's messages, every window's, without sleeping */
     if (!app->running) return false;
+    if (app->gpu_start) cui__app_take_gpu(app, false);
     if (app->gl_starting) cui__app_take_gl(app, false);
     cui__app_begin(app);
     return true;
@@ -679,7 +709,7 @@ bool cui_app_pending(cui_app *app) {
     if (!app->running || app->woken || app->desc.continuous || !app->presented_once || cui_needs_redraw(app->ui)) return true;
     double now = cui__plat_now(), due = cui__app_deadline(app);
     if (due >= 0 && now >= due) return true;
-    return app->gl_starting && now - app->idle_since >= 0.1;   /* as the plan: the OpenGL thread may not be able to wake us */
+    return (app->gl_starting || app->gpu_start) && now - app->idle_since >= 0.1;   /* as the plan: the OpenGL thread may not be able to wake us */
 }
 
 void cui_app_wait(cui_app *const *apps, int n) {
@@ -699,7 +729,7 @@ void cui_app_wait(cui_app *const *apps, int n) {
                 if (!animating) {
                     double due = cui__app_deadline(a);
                     t = due >= 0 ? (due > now ? due - now : 0) : -1;
-                    if (a->gl_starting && (t < 0 || t > 0.1)) t = 0.1;
+                    if ((a->gl_starting || a->gpu_start) && (t < 0 || t > 0.1)) t = 0.1;
                 }
             }
         }
