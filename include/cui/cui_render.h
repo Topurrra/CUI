@@ -109,6 +109,7 @@ CUI_API cui_gpu_renderer *cui_gpu_create(void *window, bool vsync);
 #if defined(CUI_D3D12) && defined(_WIN32)
 /* Low latency uses two swap buffers and one queued frame with vsync. */
 CUI_API cui_gpu_renderer *cui_gpu_create_d3d12(void *window, bool vsync, bool low_latency);
+CUI_API cui_gpu_renderer *cui_gpu_create_d3d12_ex(void *window, bool vsync, bool low_latency, bool retained);
 #endif
 CUI_API void cui_gpu_destroy(cui_gpu_renderer *r);
 CUI_API cui_renderer_iface cui_gpu_iface(cui_gpu_renderer *r);

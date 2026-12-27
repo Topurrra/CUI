@@ -1243,6 +1243,13 @@ void cui__sync_motion(cui_ctx *ui) {
     cui_request_redraw(ui);
 }
 
+void cui_set_motion_preset(cui_ctx *ui, cui_motion_preset preset) {
+    bool fluid = preset == CUI_MOTION_FLUID;
+    if (!ui || ui->fluid_motion == fluid) return;
+    ui->fluid_motion = fluid;
+    cui_request_redraw(ui);
+}
+
 void cui_set_smooth_motion(cui_ctx *ui, bool on) {
     if (!ui || ui->smooth_motion == on) return;
     ui->smooth_motion = on;
@@ -1273,7 +1280,7 @@ double cui__glide_step(cui_ctx *ui, double from, double to, float *speed) {
     double delta = to - from;
     if (fabs(delta) <= 0.125 || ui->theme.motion <= 0.0f) { *speed = 0; return to; }
     cui_spring s = { (float)-delta, *speed * delta > 0 ? *speed : 0 };
-    cui__advance_spring(&s, 0, 46.0f / ui->theme.motion, 0, ui->step);
+    cui__advance_spring(&s, 0, (ui->fluid_motion ? 32.0f : 46.0f) / ui->theme.motion, 0, ui->step);
     if (s.x * delta >= 0 || fabsf(s.x) <= 0.125f) { *speed = 0; return to; }
     *speed = s.v;
     ui->animating = true;
@@ -1303,9 +1310,12 @@ float cui_reveal_step(cui_ctx *ui, cui_reveal_motion *track, bool visible) {
         track->value = goal;
         track->velocity = 0;
     } else if (track->value != goal) {
-        /* Reversing the reveal should respond immediately. */
+        /* Both presets reverse immediately. Fluid uses longer, critically
+         * damped travel without carrying momentum past the new target. */
+        float speed = visible ? 41.0f : 50.0f;
+        if (ui->fluid_motion) speed = 2.0f * CUI_PI / (visible ? 0.32f : 0.26f);
         cui_spring s = { track->value, track->velocity * (goal - track->value) > 0 ? track->velocity : 0 };
-        cui__advance_spring(&s, goal, (visible ? 41.0f : 50.0f) / ui->theme.motion, 0, ui->step);
+        cui__advance_spring(&s, goal, speed / ui->theme.motion, 0, ui->step);
         track->value = cui__clampf(s.x, 0, 1);
         track->velocity = s.v;
         if (fabsf(goal - track->value) < 0.002f) { track->value = goal; track->velocity = 0; }
@@ -1319,6 +1329,7 @@ float cui__spring(cui_ctx *ui, cui_spring *s, float target, float duration, floa
     float motion = ui->theme.motion;
     if (motion <= 0.0f || ui->frame <= 1) { s->x = target; s->v = 0; return target; }
     duration *= motion;
+    if (ui->smooth_motion && ui->fluid_motion) duration *= 1.35f;
     float w = 2.0f * CUI_PI / duration;
     if (ui->smooth_motion && bounce >= 0 && bounce < 1 && duration > 0) {
         if (s->x == target && s->v == 0) return target;

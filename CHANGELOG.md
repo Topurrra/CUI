@@ -6,6 +6,9 @@ What changed in CUI, newest first. Every component mentioned here runs live in t
 
 ### Added
 
+- **Motion presets.** Choose Responsive (the previous timing) or Fluid with `cui_set_motion_preset`. Smooth motion remains opt-in.
+- **Retained Direct3D 12 rendering.** Set `cui_app_desc.retained_gpu` to reuse unchanged pixels. History is bounded to 256 KiB per back buffer and the renderer falls back to full redraws when necessary.
+
 - **Fractional display scaling in Smooth motion.** Snap tab reorder offsets, splitter drags, anchored overlays, sheets and dialog transitions to physical pixels. Spring state retains full precision.
 
 - **Smooth motion for custom views and panes.** Use `cui_scroll_advance` per axis and `cui_reveal_step` per pane. Wheel reversal cancels pending travel, precise input stays direct and terminal history can move by part of a row. Tabs and overlays settle without overshoot. Win32 follows changes to the system animation preference. See [motion and input](docs/architecture.md#motion-and-input).

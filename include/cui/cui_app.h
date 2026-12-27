@@ -192,6 +192,8 @@ typedef struct cui_app_desc {
     bool fullscreen;
     /* Direct3D 12 only. Prefer a shorter presentation queue on ordinary displays. */
     bool low_latency_gpu;
+    /* D3D12 only. Preserve back buffers and redraw changed regions. Off by default. */
+    bool retained_gpu;
 } cui_app_desc;
 
 /* What cui_app_desc.hit_test returns. */

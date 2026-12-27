@@ -196,7 +196,9 @@ static cui_app *cui__app_create(const cui_app_desc *desc, cui_window_backdrop ba
             bool quick = hz >= 24 && hz <= 120;
             if (cui__env_is("CUI_D3D12_LATENCY", "1")) quick = true;
             if (cui__env_is("CUI_D3D12_LATENCY", "2")) quick = false;
-            app->gpu = cui_gpu_create_d3d12(gpu_window, !d->no_vsync, quick);
+            app->gpu = cui_gpu_create_d3d12_ex(gpu_window, !d->no_vsync, quick, d->retained_gpu);
+            if (!app->gpu && d->retained_gpu)
+                app->gpu = cui_gpu_create_d3d12(gpu_window, !d->no_vsync, quick);
 #else
             app->gpu = cui_gpu_create(gpu_window, !d->no_vsync);
 #endif

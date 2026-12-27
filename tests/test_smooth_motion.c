@@ -1,6 +1,7 @@
 /* Deterministic animation timing, with no display or wall clock. */
 #include "../src/cui_internal.h"
 #include <stdio.h>
+#include "../src/render/cui_d3d12_damage.h"
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "motion line %d: %s\n", __LINE__, #x); return 1; } } while (0)
 
 static float sample(cui_ctx *ui, int hz, float bounce) {
@@ -74,6 +75,15 @@ int main(void) {
     CHECK(cui_reveal_step(ui, &pane, false) < open);
     for (int i = 0; i < 48; ++i) { ++ui->frame; cui_reveal_step(ui, &pane, true); }
     CHECK(pane.value == 1);
+    cui_set_motion_preset(ui, CUI_MOTION_FLUID);
+    cui_reveal_motion fluid = {0};
+    CHECK(cui_reveal_step(ui, &fluid, false) == 0);
+    ++ui->frame;
+    float first = cui_reveal_step(ui, &fluid, true);
+    CHECK(first > 0 && first < open);
+    ++ui->frame;
+    CHECK(cui_reveal_step(ui, &fluid, false) < first);
+    CHECK(cui_scroll_advance(ui, &axis, 0, 50, 100) > 0 && axis.target == 50);
     ui->system_reduced = true;
     cui__sync_motion(ui);
     ++ui->frame;
@@ -86,5 +96,27 @@ int main(void) {
     CHECK(sample(ui,60,0) == 1);
     cui_set_smooth_motion(ui,false);
     CHECK(!ui->smooth_motion);
+    cui__frame_history history = {0};
+    cui_vertex verts[3] = {{.x=10,.y=10},{.x=50,.y=30},{.x=10,.y=60}};
+    uint32_t ix[3] = {0,1,2};
+    cui_draw_cmd cmd = {.index_count=3};
+    cui_draw_data dd = {.width_px=300,.height_px=200,.vertex_count=3,.vertices=verts,
+                        .index_count=3,.indices=ix,.command_count=1,.commands=&cmd};
+    CHECK(cui__frame_damage(&history,&dd).x1 == 300);
+    CHECK(cui__frame_damage(&history,&dd).x1 == 0);
+    verts[0].x = 70;
+    cui__damage rect = cui__frame_damage(&history,&dd);
+    CHECK(rect.x0 == 9 && rect.y0 == 9 && rect.x1 == 71 && rect.y1 == 61);
+    verts[0].color.r = 128;
+    CHECK(cui__frame_damage(&history,&dd).x1 == 71);
+    cmd.clip.w = 30;
+    CHECK(cui__frame_damage(&history,&dd).x1 == 300);
+    dd.font_atlas++;
+    CHECK(cui__frame_damage(&history,&dd).x1 == 300);
+    ix[1] = 0;
+    CHECK(cui__frame_damage(&history,&dd).x1 == 300);
+    dd.vertex_count = 20000;
+    CHECK(cui__frame_damage(&history,&dd).x1 == 300 && !history.valid);
+    free(history.bytes);
     return 0;
 }

@@ -153,7 +153,15 @@ CUI_API bool cui_thing_ex(cui_ctx *ui, const char *id, bool *value, const cui_th
 
 When a component grows past a screen or two, split it by phase rather than by line count: one function for input, one that builds the nodes, one per paint callback, with the values they share in one struct. A reader should be able to find "what happens on a click" or "how it is drawn" without reading the rest.
 
+## Retained Direct3D 12 rendering
+
+Set `cui_app_desc.retained_gpu` at creation or pass the final flag to `cui_gpu_create_d3d12_ex`. This uses a flip-sequential swapchain. Each back buffer tracks its own last successful drawing, so differences span the actual buffer rotation. Matching command streams and indices allow a comparison of the old and new triangles. The renderer clears the rectangle enclosing both sets of changed bounds and draws all overlapping layers clipped to that rectangle. An identical drawing skips both operations but still presents.
+
+The history budget is 256 KiB per back buffer. Oversized frames, allocation failure, texture changes, resizing, invalidated buffers and incompatible streams fall back to full rendering. The default flip-discard path keeps no frame copies. See `tests/test_smooth_motion.c` and `tests/test_app_screenshot.c --d3d12`.
+
 ## Motion and input
+
+`cui_set_motion_preset(ui, CUI_MOTION_FLUID)` lengthens pane and control transitions and wheel easing. The default `CUI_MOTION_RESPONSIVE` preserves the shorter timings. Switching does not enable animation, reset a pane or override reduced motion.
 
 Enable optional motion with `cui_set_smooth_motion(ui, true)`. Win32 also checks the system animation preference at startup and on settings changes. Keep direct manipulation, such as dragging a splitter, tied to the pointer.
 

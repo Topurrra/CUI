@@ -14,6 +14,48 @@ static bool is_solid_rgba(const unsigned char *pixels, size_t len, cui_color col
     return true;
 }
 
+/* Compare all pixels across both back buffers, including uncovered areas,
+ * overlapping translucent geometry, identical frames and a change of topology. */
+static bool retained_matches(cui_app *full) {
+    cui_app *cached = cui_app_create(&(cui_app_desc){
+        .title = "CUI retained", .width = 128, .height = 96, .hidden = true,
+        .renderer = CUI_RENDERER_GPU, .low_latency_gpu = true, .retained_gpu = true
+    });
+    if (!cached) return false;
+    bool ok = cui_app_is_gpu(cached);
+    for (int frame = 0; ok && frame < 12; ++frame) {
+        unsigned char *ref = NULL;
+        int w = 0, h = 0;
+        for (int i = 0; ok && i < 2; ++i) {
+            cui_app *app = i ? cached : full;
+            if (!cui_app_frame_poll(app)) { ok = false; break; }
+            cui_ctx *ui = cui_app_ui(app);
+            int pos = frame <= 3 ? frame : frame < 7 ? 3 : 10 - frame;
+            cui_draw_rect(ui, (cui_rect){ pos * 16.f, 5, 36, 56 }, (cui_corners){0},
+                          frame < 8 ? CUI_RGB(0x48A080) : CUI_RGB(0xC05128));
+            cui_draw_rect(ui, (cui_rect){ 26, 17, 47, 46 }, (cui_corners){0},
+                          (cui_color){ 25, 36, 183, 160 });
+            if (frame == 9)
+                cui_draw_rect(ui, (cui_rect){ 60, 40, 36, 45 }, (cui_corners){0}, CUI_RGB(0xFFFFFF));
+            cui_app_present(app);
+            const cui_draw_data *dd = cui_get_draw_data(ui);
+            if (!i) { w = dd->width_px; h = dd->height_px; }
+            if (w <= 0 || h <= 0 || w != dd->width_px || h != dd->height_px) { ok = false; break; }
+            size_t len = (size_t)w * h * 4;
+            unsigned char *buf = malloc(len);
+            ok = buf && cui_app_screenshot(app, buf, w, h);
+            if (i) {
+                ok = ok && !memcmp(buf, ref, len);
+                free(buf);
+            } else ref = buf;
+        }
+        free(ref);
+        if (!ok) fprintf(stderr, "retained capture failed at frame %d\n", frame);
+    }
+    cui_app_destroy(cached);
+    return ok;
+}
+
 /** Captures the same static frame twice into one cleared buffer. */
 int main(int argc, char **argv) {
     bool gpu = argc == 2 && !strcmp(argv[1], "--d3d12");
@@ -41,10 +83,12 @@ int main(int argc, char **argv) {
         cui_app_destroy(app);
         return 1;
     }
+    if (gpu && !retained_matches(app)) { cui_app_destroy(app); return 1; }
     cui_app_set_sw_threads(app, 0);
     cui_app_set_sw_threads(app, 1);
     cui_app_set_sw_threads(NULL, 2);
-    if (!cui_app_frame(app)) {
+    /* The retained comparison leaves the window idle. Start the next frame without waiting for input. */
+    if (!cui_app_frame_poll(app)) {
         fprintf(stderr, "could not start a %s frame\n", backend);
         cui_app_destroy(app);
         return 1;

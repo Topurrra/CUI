@@ -931,7 +931,7 @@ struct cui_ctx {
     double time;
     float dt;
     float step;                /* the step of transitions: dt, or at most one 60 Hz frame after a rest */
-    bool smooth_motion;
+    bool smooth_motion, fluid_motion;
     bool precise_wheel;
     bool system_reduced, motion_suppressed;
     float saved_motion;

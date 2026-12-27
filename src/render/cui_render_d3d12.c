@@ -24,6 +24,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "cui_d3d12_damage.h"
 
 #define CUI__T12_FRAMES 2           /* command allocators (and upload buffers) in flight */
 #define CUI__T12_BUFFERS 3          /* back buffers */
@@ -139,6 +140,8 @@ struct cui_gpu_renderer {
     int tex_count, tex_cap;
     int none;                         /* a black texel, for a command whose texture is gone */
     cui__d3d12_later *later; int later_count, later_cap;   /* released once their fence passes */
+    bool retained;
+    cui__frame_history history[CUI__T12_BUFFERS];
     IDXGISwapChain3 *swapchain;
     UINT flags;
     HANDLE waitable;
@@ -310,7 +313,13 @@ static D3D12_CPU_DESCRIPTOR_HANDLE cui__d3d12_rtv_at(cui_gpu_renderer *r, int i)
 
 /* ---- textures: R8 for the glyph atlas, RGBA8 for images ---- */
 
+static void cui__d3d12_invalidate(cui_gpu_renderer *r) {
+    if (r->retained)
+        for (int i = 0; i < r->buffer_count; ++i) r->history[i].valid = false;
+}
+
 static bool cui__d3d12_tex_upload(cui_gpu_renderer *r, cui__d3d12_tex *t, int x, int y, int w, int h, const void *pixels, int stride, bool fresh) {
+    cui__d3d12_invalidate(r);
     UINT pitch = (UINT)((w * t->bpp + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) & ~(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1));
     ID3D12Resource *src = NULL;
     size_t offset = 0;
@@ -408,6 +417,7 @@ static void cui__d3d12_tex_update(void *user, cui_texture tex, int x, int y, int
 
 static void cui__d3d12_tex_destroy(void *user, cui_texture tex) {
     cui_gpu_renderer *r = user;
+    cui__d3d12_invalidate(r);
     int slot = (int)tex - 1;
     if (slot < 0 || slot >= r->tex_count || !r->tex[slot].res) return;
     cui__d3d12_flush_backlog(r);
@@ -595,7 +605,7 @@ static bool cui__d3d12_swapchain(cui_gpu_renderer *r) {
     desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
     desc.BufferCount = (UINT)r->buffer_count;
     desc.Scaling = DXGI_SCALING_NONE;
-    desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+    desc.SwapEffect = r->retained ? DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL : DXGI_SWAP_EFFECT_FLIP_DISCARD;
     desc.Flags = r->flags;
     IDXGISwapChain1 *sc1 = NULL;
     IDXGIFactory4 *f = r->factory;
@@ -612,6 +622,7 @@ static bool cui__d3d12_swapchain(cui_gpu_renderer *r) {
 
 void cui_gpu_destroy(cui_gpu_renderer *r) {
     if (!r) return;
+    for (int i = 0; i < CUI__T12_BUFFERS; ++i) free(r->history[i].bytes);
     if (r->queue && r->fence) cui__d3d12_idle(r);
     /* Stopped on a device that is still there (before or during that idle): work may be running
      * that no fence value accounts for. What it uses is left alone; only the memory on this side
@@ -648,11 +659,16 @@ cui_gpu_renderer *cui_gpu_create(void *window, bool vsync) {
 }
 
 cui_gpu_renderer *cui_gpu_create_d3d12(void *window, bool vsync, bool low_latency) {
+    return cui_gpu_create_d3d12_ex(window, vsync, low_latency, false);
+}
+
+cui_gpu_renderer *cui_gpu_create_d3d12_ex(void *window, bool vsync, bool low_latency, bool retained) {
     if (!window) return NULL;
     cui_gpu_renderer *r = calloc(1, sizeof *r);
     if (!r) return NULL;
     r->hwnd = (HWND)window;
     r->vsync = vsync;
+    r->retained = retained;
     r->buffer_count = vsync && low_latency ? 2 : CUI__T12_BUFFERS;
     if (!cui__d3d12_load(r) || !cui__d3d12_device(r)) { cui_gpu_destroy(r); return NULL; }
     /* All shader blobs are released by pipeline creation. */
@@ -679,6 +695,7 @@ cui_renderer_iface cui_gpu_iface(cui_gpu_renderer *r) {
 
 /* What one frame's phases share */
 typedef struct cui__d3d12_frame {
+    cui__damage damage;
     ID3D12GraphicsCommandList *cmd;
     int bb;                                   /* the back buffer drawn into */
     cui__d3d12_buffer readback;               /* the frame copied out, when it was asked for */
@@ -692,6 +709,7 @@ static bool cui__d3d12_acquire(cui_gpu_renderer *r, cui__d3d12_frame *f, const c
     int cw = rc.right - rc.left, ch = rc.bottom - rc.top;
     if (cw <= 0 || ch <= 0) return false;   /* minimized */
     if (cw != r->w || ch != r->h) {
+        cui__d3d12_invalidate(r);
         cui__d3d12_idle(r);
         for (int i = 0; i < CUI__T12_BUFFERS; i++) CUI__REL(r->buffers[i]);
         if (FAILED(r->swapchain->lpVtbl->ResizeBuffers(r->swapchain, 0, (UINT)cw, (UINT)ch, DXGI_FORMAT_UNKNOWN, r->flags)) || !cui__d3d12_targets(r)) {
@@ -708,7 +726,18 @@ static bool cui__d3d12_acquire(cui_gpu_renderer *r, cui__d3d12_frame *f, const c
     D3D12_CPU_DESCRIPTOR_HANDLE rtv = cui__d3d12_rtv_at(r, f->bb);
     float clear[4] = { dd->clear_color.r / 255.0f, dd->clear_color.g / 255.0f, dd->clear_color.b / 255.0f, 1 };
     f->cmd->lpVtbl->OMSetRenderTargets(f->cmd, 1, &rtv, FALSE, NULL);
-    f->cmd->lpVtbl->ClearRenderTargetView(f->cmd, rtv, clear, 0, NULL);
+    cui__damage a = {0, 0, r->w, r->h};
+    if (r->retained) {
+        if (dd->width_px == r->w && dd->height_px == r->h)
+            a = cui__frame_damage(&r->history[f->bb], dd);
+        else cui__d3d12_invalidate(r);
+    }
+    f->damage = a;
+    if (a.x1 > a.x0 && a.y1 > a.y0) {
+        D3D12_RECT rect = {a.x0, a.y0, a.x1, a.y1};
+        bool part = a.x0 || a.y0 || a.x1 != r->w || a.y1 != r->h;
+        f->cmd->lpVtbl->ClearRenderTargetView(f->cmd, rtv, clear, part ? 1 : 0, part ? &rect : NULL);
+    }
     return true;
 }
 
@@ -716,6 +745,7 @@ static bool cui__d3d12_acquire(cui_gpu_renderer *r, cui__d3d12_frame *f, const c
 /* False when the frame's vertices found no room: only the cleared window is shown. */
 static bool cui__d3d12_draw(cui_gpu_renderer *r, const cui__d3d12_frame *f, const cui_draw_data *dd) {
     ID3D12GraphicsCommandList *cmd = f->cmd;
+    if (f->damage.x0 >= f->damage.x1 || f->damage.y0 >= f->damage.y1) return true;
     size_t vbytes = sizeof(cui_vertex) * (size_t)dd->vertex_count, ibytes = sizeof(uint32_t) * (size_t)dd->index_count;
     D3D12_GPU_VIRTUAL_ADDRESS vva = 0, iva = 0;
     uint8_t *v = dd->index_count ? cui__d3d12_upload(r, vbytes, 16, &vva, NULL, NULL) : NULL;
@@ -743,10 +773,10 @@ static bool cui__d3d12_draw(cui_gpu_renderer *r, const cui__d3d12_frame *f, cons
         if (!c->index_count) continue;
         int x0 = (int)floorf(c->clip.x), y0 = (int)floorf(c->clip.y);
         int x1 = (int)ceilf(c->clip.x + c->clip.w), y1 = (int)ceilf(c->clip.y + c->clip.h);
-        if (x0 < 0) x0 = 0;
-        if (y0 < 0) y0 = 0;
-        if (x1 > r->w) x1 = r->w;
-        if (y1 > r->h) y1 = r->h;
+        if (x0 < f->damage.x0) x0 = f->damage.x0;
+        if (y0 < f->damage.y0) y0 = f->damage.y0;
+        if (x1 > f->damage.x1) x1 = f->damage.x1;
+        if (y1 > f->damage.y1) y1 = f->damage.y1;
         if (x1 <= x0 || y1 <= y0) continue;
         D3D12_RECT sc = { x0, y0, x1, y1 };
         cmd->lpVtbl->RSSetScissorRects(cmd, 1, &sc);
@@ -793,6 +823,7 @@ static void cui__d3d12_present(cui_gpu_renderer *r) {
     bool tear = !r->vsync && r->tearing;
     CUI__PROBE(CUI_PROBE_PRESENT);
     HRESULT shown = r->swapchain->lpVtbl->Present(r->swapchain, r->vsync ? 1 : 0, tear ? DXGI_PRESENT_ALLOW_TEARING : 0);
+    if (shown != S_OK) cui__d3d12_invalidate(r);
     if (shown == DXGI_ERROR_DEVICE_REMOVED || shown == DXGI_ERROR_DEVICE_RESET) cui__d3d12_lose(r);
     /* so that idle waits for the present too (a resize releases the back buffers) */
     if (SUCCEEDED(r->queue->lpVtbl->Signal(r->queue, r->fence, r->fence_value + 1))) r->fence_value++;
@@ -827,6 +858,7 @@ static bool cui__d3d12_render(cui_gpu_renderer *r, const cui_draw_data *dd, void
     cui__d3d12_frame f = { 0 };
     if (!cui__d3d12_acquire(r, &f, dd)) return false;
     bool drawn = cui__d3d12_draw(r, &f, dd);
+    if (!drawn) cui__d3d12_invalidate(r);
     cui__d3d12_copy_out(r, &f, rgba != NULL);
     cui__d3d12_present(r);
     bool ok = cui__d3d12_read_back(r, &f, dd, rgba) && drawn && !r->lost;   /* (a capture of a frame that was not drawn, or not finished, is none) */

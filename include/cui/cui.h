@@ -528,6 +528,10 @@ CUI_API void cui_set_middle_autoscroll(cui_ctx *ui, bool on);
 /* Optional continuous springs and wheel scrolling. Off by default. Direct
  * manipulation and reduced motion always take precedence. */
 CUI_API void cui_set_smooth_motion(cui_ctx *ui, bool on);
+/* Responsive is the default. Fluid extends travel without changing wheel
+ * distance, direct manipulation or reduced-motion preferences. */
+typedef enum cui_motion_preset { CUI_MOTION_RESPONSIVE, CUI_MOTION_FLUID } cui_motion_preset;
+CUI_API void cui_set_motion_preset(cui_ctx *ui, cui_motion_preset preset);
 
 /* Zero-initialize one track per axis. Call once per visible frame, with the
  * current offset, signed movement in points (zero between events), and limit.
