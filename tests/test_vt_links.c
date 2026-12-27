@@ -411,7 +411,7 @@ static void test_view_click(void) {
     W(s.vt, "\x1b[2J\x1b[H");
     char url[160];
     int k = snprintf(url, sizeof url, "https://example.com/");
-    while (k < 120) url[k++] = (char)('a' + k % 26);
+    while (k < 120) { url[k] = (char)('a' + k % 26); k++; }
     url[k] = 0;
     W(s.vt, "> "); W(s.vt, url); W(s.vt, " end");
     build(ui, &s);
@@ -457,7 +457,7 @@ static void test_select(void) {
     CHECK_STR(g_clip, "C:\\src\\app\\main.c:12:5");
     char url[200];
     int k = snprintf(url, sizeof url, "https://example.com/");
-    while (k < cols + 30) url[k++] = (char)('a' + k % 26);
+    while (k < cols + 30) { url[k] = (char)('a' + k % 26); k++; }
     url[k] = 0;
     W(s.vt, "\x1b[2J\x1b[H> "); W(s.vt, url); W(s.vt, " tail\r\n");
     build(ui, &s);

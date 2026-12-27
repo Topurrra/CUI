@@ -222,7 +222,7 @@ static void test_unchanged(void) {
     tap(ui, &s, CUI_KEY_F5, 0, NULL); CHECK(is(&s, "\x1b[15~"));
     tap(ui, &s, CUI_KEY_F, CUI_MOD_ALT, NULL); CHECK(is(&s, "\x1b" "f"));
     tap(ui, &s, CUI_KEY_C, CUI_MOD_CTRL, NULL); CHECK(is(&s, "\x03"));
-    tap(ui, &s, CUI_KEY_SPACE, CUI_MOD_CTRL, NULL); CHECK(is(&s, "\x01" + 1) || s.acc_n == 1);
+    tap(ui, &s, CUI_KEY_SPACE, CUI_MOD_CTRL, NULL); CHECK(s.acc_n == 0 || (s.acc_n == 1 && s.acc[0] == 0));
     set_mods(ui, &s, 0);
     clear(&s); cui_input_text(ui, "ab"); frame(ui, &s); CHECK(is(&s, "ab"));
     /* the mode set, the option off: the same bytes */

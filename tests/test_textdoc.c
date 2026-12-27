@@ -373,7 +373,7 @@ static void test_undo_seeds(void) {
     CHECK(cui_text_doc_undo(d, NULL) && cui_text_doc_length(d) == 1 && cui_text_doc_char(d, 0) == 'a');
     /* ... and fewer steps kept with all of them undone keeps the text and the steps nearest it */
     cui_text_doc_set(d, "", 0);
-    for (int i = 0; i < 3; i++) cui_text_doc_replace(d, i, i, "xyz" + i, 1);
+    for (int i = 0; i < 3; i++) cui_text_doc_replace(d, i, i, &"xyz"[i], 1);
     while (cui_text_doc_undo(d, NULL)) {}
     cui_text_doc_set_history(d, 2);
     CHECK(cui_text_doc_length(d) == 0 && !cui_text_doc_can_undo(d) && cui_text_doc_can_redo(d));
