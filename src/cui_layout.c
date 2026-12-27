@@ -963,8 +963,8 @@ static void cui__layout_float(cui_ctx *ui, int i) {
         x = cui__clampf(x, margin, CUI_MAX(margin, vw - margin - W));
         y = cui__clampf(y, margin, CUI_MAX(margin, vh - margin - H));
     }
-    n->rect.x = roundf(x);
-    n->rect.y = roundf(y);
+    n->rect.x = ui->smooth_motion && !exact ? cui__motion_pixel(ui, x) : roundf(x);
+    n->rect.y = ui->smooth_motion && !exact ? cui__motion_pixel(ui, y) : roundf(y);
     cui__resolve_h(ui, i);
     cui__place(ui, i);
 }

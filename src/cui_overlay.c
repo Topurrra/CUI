@@ -161,7 +161,7 @@ bool cui__popup_begin(cui_ctx *ui, cui_id id, cui_id anchor, int placement, floa
     n->opacity = t;
     n->scale = ui->smooth_motion ? 1.0f : CUI__ENTER_SCALE + (1.0f - CUI__ENTER_SCALE) * t;
     bool up = placement >= CUI_PLACE_TOP_START && placement <= CUI_PLACE_TOP_END;
-    n->ty = (1.0f - t) * (up ? 6.0f : -6.0f);
+    n->ty = cui__motion_pixel(ui, (1.0f - t) * (up ? 6.0f : -6.0f));
     cui__popup_build *b = &ui->pb_stack[ui->pb_depth < 16 ? ui->pb_depth : 15];
     if (ui->pb_depth < 16) ui->pb_depth++;
     b->id = id;
@@ -956,13 +956,13 @@ static bool cui__modal_begin(cui_ctx *ui, cui_id id, const char *title, bool *op
         /* a moved dialog is laid out where it is drawn, so what is in it reads
            the pointer against its own rectangle */
         pn->move_x = st->dx; pn->move_y = st->dy;
-        pn->ty = (1 - t) * 10;
+        pn->ty = cui__motion_pixel(ui, (1 - t) * 10);
     } else {
         bool horiz = side == CUI_SIDE_LEFT || side == CUI_SIDE_RIGHT;
         if (horiz) { pn->w = CUI_PX(CUI_MIN(width, ui->vw - 16)); pn->h = CUI_PX(ui->vh - 16); }
         else { pn->w = CUI_PX(ui->vw - 16); pn->h = CUI_PX(CUI_MIN(width, ui->vh - 16)); }
         float dist = (horiz ? width : width) + 24;
-        float off = (1 - t) * dist;
+        float off = cui__motion_pixel(ui, (1 - t) * dist);
         if (side == CUI_SIDE_RIGHT) pn->tx = off;
         else if (side == CUI_SIDE_LEFT) pn->tx = -off;
         else if (side == CUI_SIDE_BOTTOM) pn->ty = off;
@@ -1872,7 +1872,7 @@ int cui_command_palette(cui_ctx *ui, bool *open, const cui_command *cmds, int co
     pn->flags |= CUI_NF_HIT_OPAQUE | CUI_NF_CLIP | CUI_NF_LAYER;
     pn->opacity = t;
     pn->scale = ui->smooth_motion ? 1.0f : CUI__ENTER_SCALE + (1.0f - CUI__ENTER_SCALE) * t;
-    pn->ty = (1 - t) * -8;
+    pn->ty = cui__motion_pixel(ui, (1 - t) * -8);
     cui__open(ui, panel);
     /* search */
     int sr = cui__node_new(ui, 0);

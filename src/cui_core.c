@@ -1228,6 +1228,12 @@ void cui__mark_interactive(cui_ctx *ui, int node, int flags) {
 /* Animation                                                                */
 /* ------------------------------------------------------------------------ */
 
+/* Round the visible translation only. Spring positions and pointer deltas
+ * retain their full precision, including across changes in display scale. */
+float cui__motion_pixel(const cui_ctx *ui, float value) {
+    return ui->smooth_motion && ui->scale > 0 ? roundf(value * ui->scale) / ui->scale : value;
+}
+
 void cui__sync_motion(cui_ctx *ui) {
     bool suppress = ui->smooth_motion && ui->system_reduced;
     if (ui->motion_suppressed == suppress) return;

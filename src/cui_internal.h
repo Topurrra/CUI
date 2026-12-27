@@ -137,6 +137,7 @@ cui_id cui__make_id_at(cui_ctx *ui, const char *str, int depth);   /* cui_make_i
 typedef struct cui_spring { float x, v; } cui_spring;
 float cui__spring(cui_ctx *ui, cui_spring *s, float target, float duration, float bounce);
 void cui__sync_motion(cui_ctx *ui);
+float cui__motion_pixel(const cui_ctx *ui, float value);
 double cui__glide_step(cui_ctx *ui, double from, double to, float *speed);
 float cui__tween(cui_ctx *ui, float *x, float target, float duration);   /* exponential approach */
 #define CUI_SPRING_SMOOTH 0.40f, 0.0f

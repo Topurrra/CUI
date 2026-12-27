@@ -6,6 +6,8 @@ What changed in CUI, newest first. Every component mentioned here runs live in t
 
 ### Added
 
+- **Fractional display scaling in Smooth motion.** Snap tab reorder offsets, splitter drags, anchored overlays, sheets and dialog transitions to physical pixels. Spring state retains full precision.
+
 - **Smooth motion for custom views and panes.** Use `cui_scroll_advance` per axis and `cui_reveal_step` per pane. Wheel reversal cancels pending travel, precise input stays direct and terminal history can move by part of a row. Tabs and overlays settle without overshoot. Win32 follows changes to the system animation preference. See [motion and input](docs/architecture.md#motion-and-input).
 
 - **`cui_font_script_*`: a font per script that the host fetches on first use (opt in, for the browser).** `cui_font_script_set_loader`, `cui_font_script_add` (a code point range, a regular and a semibold URL), `cui_font_script_provide` (the bytes arrived), `cui_font_script_retry`, `_state`, `_misses`. A character no font has, inside a registered range, asks the loader once and draws nothing until the font is provided; then the layouts are dropped and one redraw is asked (no timer, no polling). Medium and display roles take the semibold file. New file `src/cui_scriptfont.c`, linked only into an app that calls it; one more hook after the system fonts in `cui__find_glyph`; every other app is as before (`tests/test_scriptfont.c`).

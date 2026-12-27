@@ -1482,7 +1482,7 @@ static void cui__dtf_build_tab(cui__dtf *f, int k, int vis_sel, float rad, float
     n->pad[1] = o->no_close ? 12 : 6;
     n->radius.tl = n->radius.tr = rad;
     n->self_align = CUI_ALIGN_END;
-    n->tx = ts->x.x;
+    n->tx = cui__motion_pixel(ui, ts->x.x);
     if (active || dragged) {
         cui__folder_paint *fp = CUI_PAINT_DATA(ui, cui__folder_paint);
         fp->bg = active ? (cui__color_set(o->active_fill) ? cui_color_of(ui, o->active_fill) : CUI_C(ui, SURFACE)) : CUI_C(ui, SURFACE_RAISED);

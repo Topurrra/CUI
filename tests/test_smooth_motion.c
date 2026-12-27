@@ -16,7 +16,19 @@ int main(void) {
     ui->frame = 10;
     ui->theme.motion = 1;
     CHECK(!ui->smooth_motion);
+    ui->scale = 1.25f;
+    CHECK(cui__motion_pixel(ui, 7.25f) == 7.25f);
     cui_set_smooth_motion(ui, true);
+    for (int i = 0; i < 5; ++i) {
+        ui->scale = 1.0f + i * 0.25f;
+        for (int j = -50; j <= 50; ++j) {
+            float v = j * 0.17f, p = cui__motion_pixel(ui, v);
+            CHECK(fabsf(p * ui->scale - roundf(p * ui->scale)) < 0.0001f);
+            CHECK(fabsf(p - v) * ui->scale <= 0.5001f);
+            CHECK(cui__motion_pixel(ui, p) == p);
+        }
+    }
+    ui->scale = 1.0f;
     for (int i = 0; i < 3; ++i) {
         float b = (float)i * .12f;
         CHECK(fabsf(sample(ui,60,b) - sample(ui,120,b)) < .0001f);

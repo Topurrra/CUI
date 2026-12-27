@@ -1513,7 +1513,7 @@ void cui_split_begin(cui_ctx *ui, const char *id_str, float *ratio, const cui_sp
     }
     if (r.active && ui->mdown[0] && available > 0) {
         float pos = o->vertical ? ui->my - pr.y : st->rtl ? pr.x + pr.w - ui->mx : ui->mx - pr.x;
-        pos = cui__clampf(pos, b->min1, CUI_MAX(b->min1, available - b->min2));
+        pos = cui__clampf(cui__motion_pixel(ui, pos), b->min1, CUI_MAX(b->min1, available - b->min2));
         *ratio = pos / available;
     }
     if (r.hovered || r.active) cui__set_cursor(ui, o->vertical ? CUI_CURSOR_RESIZE_NS : CUI_CURSOR_RESIZE_EW);
